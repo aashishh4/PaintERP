@@ -1,0 +1,59 @@
+{
+  "name": "painterp-backend",
+  "version": "1.0.0",
+  "description": "PaintERP - Multi-seller Paint Distribution and GST Billing ERP Backend",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "test:phase1": "node scripts/verifyPhase1.js",
+    "test:phase2": "node scripts/verifyPhase2.js",
+    "test:phase3": "node scripts/verifyPhase3.js",
+    "test:phase5": "node scripts/verifyPhase5.js",
+    "test:phase6": "node scripts/verifyPhase6.js",
+    "test:phase7": "node scripts/verifyPhase7.js",
+    "test:phase8": "node scripts/verifyPhase8.js",
+    "test:phase9": "node scripts/verifyPhase9.js",
+    "test:phase10": "node scripts/verifyPhase10.js",
+    "test:phase11": "node scripts/verifyPhase11.js",
+    "test:phase12": "node scripts/verifyPhase12.js",
+    "test:master": "node scripts/verifyMasterTransformation.js",
+    "test:all": "node scripts/verifyMasterTransformation.js",
+    "migrate:vouchers": "node scripts/migrateRetroactiveVouchers.js",
+    "seed:test-accounts": "node scripts/seedTestAccounts.js",
+    "test:complete-system": "node scripts/verifyCompleteSystemFlow.js",
+    "test:billing-accounting": "node scripts/verifyCompleteErpBillingFlow.js",
+    "test:registration": "node scripts/verifyRegistrationRequests.js",
+    "test:registration-approval": "node scripts/verifyRegistrationApprovalWorkflow.js",
+    "test:manual-password-setup": "node scripts/verifyManualPasswordSetupFlow.js",
+    "test:login-architecture": "node scripts/verifyLoginArchitecture.js",
+    "test:user-management": "node scripts/verifyUserManagement.js"
+  },
+  "keywords": [
+    "erp",
+    "paint",
+    "distribution",
+    "gst",
+    "multi-seller",
+    "billing"
+  ],
+  "author": "PaintERP Team",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-validator": "^7.2.1",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "morgan": "^1.10.0",
+    "multer": "^2.5.0",
+    "pdfkit": "^0.20.2"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9"
+  }
+}
