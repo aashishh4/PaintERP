@@ -225,6 +225,11 @@ export const login = async (req, res, next) => {
         }
       }
 
+      // Web Admin is strictly for PaintERP Company Admin / Staff (never Mall SSO)
+      if (String(req.body?.clientType || '').trim().toLowerCase() === 'web-admin') {
+        throw ApiError.unauthorized('Invalid email or password');
+      }
+
       // Attempt Mall Ordering App SSO & automatic account linking (Dealers & Distributors only)
       const ssoResult = await attemptMallAutoLinkLogin(rawIdentifier, password, req.ip);
       if (!ssoResult?.user) {
