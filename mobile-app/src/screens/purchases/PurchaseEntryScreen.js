@@ -7,7 +7,10 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  Alert
+  Alert,
+  Modal,
+  FlatList,
+  RefreshControl,
 } from 'react-native';
 import {
   ArrowLeft,
@@ -17,7 +20,10 @@ import {
   Package,
   Boxes,
   CheckCircle,
-  Truck
+  Truck,
+  Search,
+  X,
+  ReceiptText,
 } from 'lucide-react-native';
 import AppHeader from '../../components/AppHeader';
 import { apiClient } from '../../services/apiClient';
@@ -26,7 +32,11 @@ import { colors, spacing } from '../../theme';
 export default function PurchaseEntryScreen({ navigation }) {
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
-  const [recentPurchases, setRecentPurchases] = useState([]);
+  const [purchases, setPurchases] = useState([]);
+  const [activeTab, setActiveTab] = useState('history');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedPurchaseDetail, setSelectedPurchaseDetail] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -67,12 +77,13 @@ export default function PurchaseEntryScreen({ navigation }) {
       }
 
       if (purchasesRes.data?.success && Array.isArray(purchasesRes.data.data)) {
-        setRecentPurchases(purchasesRes.data.data.slice(0, 5));
+        setPurchases(purchasesRes.data.data);
       }
     } catch (err) {
       console.warn('Failed to load purchase prerequisites:', err);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -183,13 +194,116 @@ export default function PurchaseEntryScreen({ navigation }) {
     );
   }
 
+  const filteredPurchases = purchases.filter((p) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    const suppName = (p.supplierId?.name || p.supplierName || '').toLowerCase();
+    const invNo = (p.supplierInvoiceNumber || p.purchaseNumber || '').toLowerCase();
+    return suppName.includes(q) || invNo.includes(q);
+  });
+
+  const getPurchaseStatusStyle = (status) => {
+    const st = String(status || 'PENDING').toUpperCase();
+    if (st === 'PAID') return { bg: colors.emeraldSoft, text: colors.forestGreen };
+    if (st === 'PARTIAL') return { bg: colors.amberSoft, text: colors.amber };
+    return { bg: colors.redSoft, text: colors.red };
+  };
+
   return (
     <View style={styles.container}>
       <AppHeader
         title="Purchase / Inward Stock"
+        subtitle={`${purchases.length} purchase bills`}
         onBack={() => navigation.goBack()}
       />
 
+      {/* Segmented Switcher */}
+      <View style={styles.tabBar}>
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'history' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('history')}>
+          <Text style={[styles.tabText, activeTab === 'history' && styles.tabTextActive]}>
+            Purchase List ({purchases.length})
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'new' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('new')}>
+          <Text style={[styles.tabText, activeTab === 'new' && styles.tabTextActive]}>
+            + New Purchase
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {activeTab === 'history' ? (
+        <View style={{ flex: 1 }}>
+          <View style={styles.searchWrap}>
+            <Search size={16} color={colors.muted} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search supplier or invoice number..."
+              placeholderTextColor={colors.muted}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+          </View>
+          <FlatList
+            data={filteredPurchases}
+            keyExtractor={(item) => item._id}
+            contentContainerStyle={styles.content}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => {
+                  setRefreshing(true);
+                  loadData();
+                }}
+              />
+            }
+            ListEmptyComponent={
+              <View style={styles.emptyBox}>
+                <ReceiptText size={36} color={colors.muted} />
+                <Text style={styles.emptyText}>No purchase bills found</Text>
+              </View>
+            }
+            renderItem={({ item }) => {
+              const st = String(item.paymentStatus || item.status || 'PENDING').toUpperCase();
+              const badgeStyle = getPurchaseStatusStyle(st);
+              const suppName = item.supplierId?.name || item.supplierName || 'Supplier';
+              const invNo = item.supplierInvoiceNumber || item.purchaseNumber || '-';
+              return (
+                <TouchableOpacity
+                  activeOpacity={0.82}
+                  style={styles.card}
+                  onPress={() => setSelectedPurchaseDetail(item)}>
+                  <View style={styles.purchaseCardTop}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.purchaseInvNo}>{invNo}</Text>
+                      <Text style={styles.purchaseSupp}>{suppName}</Text>
+                    </View>
+                    <View style={[styles.statusBadge, { backgroundColor: badgeStyle.bg }]}>
+                      <Text style={[styles.statusBadgeText, { color: badgeStyle.text }]}>
+                        {st}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.purchaseCardBottom}>
+                    <Text style={styles.purchaseMeta}>
+                      {item.purchaseDate
+                        ? new Date(item.purchaseDate).toLocaleDateString('en-IN')
+                        : '-'}{' '}
+                      · {item.items?.length || 0} items
+                    </Text>
+                    <Text style={styles.purchaseGrand}>
+                      ₹{Number(item.grandTotal || 0).toLocaleString('en-IN')}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            }}
+          />
+        </View>
+      ) : (
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled">
@@ -369,6 +483,120 @@ export default function PurchaseEntryScreen({ navigation }) {
           )}
         </TouchableOpacity>
       </ScrollView>
+      )}
+
+      {/* Purchase Details Modal */}
+      <Modal
+        visible={Boolean(selectedPurchaseDetail)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedPurchaseDetail(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.purchaseInvNo}>
+                  {selectedPurchaseDetail?.supplierInvoiceNumber ||
+                    selectedPurchaseDetail?.purchaseNumber ||
+                    'Purchase Bill'}
+                </Text>
+                <Text style={styles.purchaseSupp}>
+                  {selectedPurchaseDetail?.supplierId?.name ||
+                    selectedPurchaseDetail?.supplierName ||
+                    'Supplier'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedPurchaseDetail(null)}>
+                <X size={22} color={colors.muted} />
+              </TouchableOpacity>
+            </View>
+
+            {selectedPurchaseDetail ? (
+              <ScrollView contentContainerStyle={{ paddingBottom: spacing.md }}>
+                <View style={styles.detailSummaryRow}>
+                  <Text style={styles.detailLabel}>Status</Text>
+                  <Text style={styles.detailValue}>
+                    {String(
+                      selectedPurchaseDetail.paymentStatus ||
+                        selectedPurchaseDetail.status ||
+                        'PENDING',
+                    ).toUpperCase()}
+                  </Text>
+                </View>
+                <View style={styles.detailSummaryRow}>
+                  <Text style={styles.detailLabel}>Invoice Date</Text>
+                  <Text style={styles.detailValue}>
+                    {selectedPurchaseDetail.purchaseDate
+                      ? new Date(selectedPurchaseDetail.purchaseDate).toLocaleDateString('en-IN')
+                      : '-'}
+                  </Text>
+                </View>
+                {selectedPurchaseDetail.supplierId?.gstin ? (
+                  <View style={styles.detailSummaryRow}>
+                    <Text style={styles.detailLabel}>Supplier GSTIN</Text>
+                    <Text style={styles.detailValue}>
+                      {selectedPurchaseDetail.supplierId.gstin}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <Text style={[styles.sectionTitle, { marginTop: spacing.md, marginLeft: 0 }]}>
+                  Purchased Items
+                </Text>
+                {(selectedPurchaseDetail.items || []).map((it, idx) => (
+                  <View key={`${it.productId || idx}-${idx}`} style={styles.detailItemBox}>
+                    <Text style={styles.detailItemName}>
+                      {it.productName || it.productId?.name || 'Paint Item'} ({it.packSize || '-'})
+                    </Text>
+                    <Text style={styles.detailItemSub}>
+                      Qty: {it.quantity} × ₹{Number(it.unitPrice || 0).toLocaleString('en-IN')} · GST {it.gstRate ?? 18}%
+                    </Text>
+                  </View>
+                ))}
+
+                <View style={styles.gstBox}>
+                  <View style={styles.totalRow}>
+                    <Text style={styles.totalLabel}>Taxable Amount</Text>
+                    <Text style={styles.totalVal}>
+                      ₹{Number(selectedPurchaseDetail.subtotal || selectedPurchaseDetail.taxableTotal || 0).toLocaleString('en-IN')}
+                    </Text>
+                  </View>
+                  <View style={styles.totalRow}>
+                    <Text style={styles.totalLabel}>CGST</Text>
+                    <Text style={styles.totalVal}>
+                      ₹{Number(selectedPurchaseDetail.cgstTotal || 0).toLocaleString('en-IN')}
+                    </Text>
+                  </View>
+                  <View style={styles.totalRow}>
+                    <Text style={styles.totalLabel}>SGST</Text>
+                    <Text style={styles.totalVal}>
+                      ₹{Number(selectedPurchaseDetail.sgstTotal || 0).toLocaleString('en-IN')}
+                    </Text>
+                  </View>
+                  <View style={styles.totalRow}>
+                    <Text style={styles.totalLabel}>IGST</Text>
+                    <Text style={styles.totalVal}>
+                      ₹{Number(selectedPurchaseDetail.igstTotal || 0).toLocaleString('en-IN')}
+                    </Text>
+                  </View>
+                  <View style={[styles.totalRow, { marginTop: 6, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 6 }]}>
+                    <Text style={styles.grandLabel}>Grand Total</Text>
+                    <Text style={styles.grandVal}>
+                      ₹{Number(selectedPurchaseDetail.grandTotal || 0).toLocaleString('en-IN')}
+                    </Text>
+                  </View>
+                  <View style={styles.totalRow}>
+                    <Text style={styles.totalLabel}>Paid / Balance Due</Text>
+                    <Text style={styles.totalVal}>
+                      ₹{Number(selectedPurchaseDetail.paidAmount || 0).toLocaleString('en-IN')} / ₹{Number(selectedPurchaseDetail.dueAmount || 0).toLocaleString('en-IN')}
+                    </Text>
+                  </View>
+                </View>
+              </ScrollView>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -611,5 +839,169 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     marginLeft: 8
+  },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: colors.white,
+    padding: 6,
+    marginHorizontal: spacing.md,
+    marginTop: spacing.sm,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: 6,
+  },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  tabBtnActive: {
+    backgroundColor: colors.navy,
+  },
+  tabText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.muted,
+  },
+  tabTextActive: {
+    color: colors.white,
+  },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.white,
+    marginHorizontal: spacing.md,
+    marginTop: spacing.sm,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    height: 42,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: colors.ink,
+  },
+  emptyBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 50,
+    gap: 8,
+  },
+  emptyText: {
+    color: colors.muted,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  purchaseCardTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  purchaseInvNo: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: colors.navy,
+  },
+  purchaseSupp: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.muted,
+    marginTop: 2,
+  },
+  statusBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  statusBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
+  purchaseCardBottom: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  purchaseMeta: {
+    fontSize: 11.5,
+    color: colors.muted,
+    fontWeight: '600',
+  },
+  purchaseGrand: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.blue,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: colors.white,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: spacing.md,
+    maxHeight: '85%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+    paddingBottom: spacing.xs,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  detailSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 5,
+  },
+  detailLabel: {
+    fontSize: 12.5,
+    color: colors.muted,
+    fontWeight: '600',
+  },
+  detailValue: {
+    fontSize: 12.5,
+    color: colors.navy,
+    fontWeight: '700',
+  },
+  detailItemBox: {
+    backgroundColor: colors.canvas,
+    borderRadius: 8,
+    padding: 10,
+    marginTop: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  detailItemName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.navy,
+  },
+  detailItemSub: {
+    fontSize: 11.5,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  gstBox: {
+    marginTop: spacing.md,
+    backgroundColor: colors.canvas,
+    borderRadius: 10,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
   }
 });

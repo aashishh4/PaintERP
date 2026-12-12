@@ -17,6 +17,7 @@ export const ROUTE_ACCESS_RULES = {
   CustomerDetail: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'party:view' },
   CreateInvoice: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'billing:create' },
   InvoiceDetail: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'billing:view' },
+  MallOrders: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'purchase:view' },
   PurchaseEntry: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'purchase:manage' },
   PaymentReceipt: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'payment:record' },
   Ledger: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'accounting:view' },
@@ -31,6 +32,7 @@ export const ROUTE_ACCESS_RULES = {
   CreatePurchaseReturn: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'purchase:manage' },
   PurchaseReturnDetail: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'purchase:view' },
   Reports: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'report:view' },
+  GstComplianceHub: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'], permission: 'gst:view' },
   Profile: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'] },
   AppHealth: { allowedSellerTypes: ['DISTRIBUTOR', 'DEALER'] },
 };

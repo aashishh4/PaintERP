@@ -12,6 +12,18 @@ export const EXTERNAL_ORDER_STATUSES = [
   'DISCREPANCY_HOLD'
 ];
 
+export const ROUTING_STATUSES = [
+  'WAITING_FOR_DISTRIBUTOR',
+  'DISTRIBUTOR_ACCEPTED',
+  'DISTRIBUTOR_REJECTED',
+  'DISTRIBUTOR_UNABLE_TO_FULFIL',
+  'COMPANY_FALLBACK',
+  'COMPANY_PROCESSING',
+  'INVOICED',
+  'COMPLETED',
+  'CANCELLED'
+];
+
 const externalOrderItemSchema = new mongoose.Schema(
   {
     externalLineId: { type: String, default: '', trim: true },
@@ -63,9 +75,19 @@ const externalOrderSchema = new mongoose.Schema(
     },
     channel: {
       type: String,
-      enum: ['COMPANY_TO_DEALER'],
+      enum: ['COMPANY_TO_DEALER', 'COMPANY_TO_DISTRIBUTOR', 'DISTRIBUTOR_TO_DEALER'],
       default: 'COMPANY_TO_DEALER',
       required: true
+    },
+    sourceOrderId: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    sourceOrderStatus: {
+      type: String,
+      default: '',
+      trim: true
     },
     externalOrderId: {
       type: String,
@@ -81,6 +103,71 @@ const externalOrderSchema = new mongoose.Schema(
       type: Date,
       default: Date.now
     },
+    // Dealer & Distributor identity + district routing metadata
+    dealerName: { type: String, default: '', trim: true },
+    dealerEmail: { type: String, default: '', trim: true, lowercase: true },
+    dealerMobile: { type: String, default: '', trim: true },
+    dealerExternalUid: { type: String, default: '', trim: true },
+    distributorName: { type: String, default: '', trim: true },
+    distributorEmail: { type: String, default: '', trim: true, lowercase: true },
+    assignedDistributorEmail: { type: String, default: '', trim: true, lowercase: true, index: true },
+    district: { type: String, default: '', trim: true, index: true },
+    state: { type: String, default: '', trim: true },
+    districtKey: { type: String, default: '', trim: true },
+    pincode: { type: String, default: '', trim: true },
+    fulfilmentOwner: {
+      type: String,
+      enum: ['DISTRIBUTOR', 'COMPANY'],
+      default: 'COMPANY',
+      index: true
+    },
+    routingStatus: {
+      type: String,
+      enum: ROUTING_STATUSES,
+      default: 'COMPANY_PROCESSING',
+      index: true
+    },
+    billingResponsibility: {
+      type: String,
+      enum: ['DISTRIBUTOR', 'COMPANY', 'UNASSIGNED'],
+      default: 'COMPANY'
+    },
+    distributorDecision: {
+      decision: {
+        type: String,
+        enum: ['PENDING', 'ACCEPTED', 'REJECTED', 'UNABLE_TO_FULFIL'],
+        default: 'PENDING'
+      },
+      decidedAt: { type: Date, default: null },
+      decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      reason: { type: String, default: '', trim: true }
+    },
+    companyFallback: {
+      isFallback: { type: Boolean, default: false },
+      triggeredAt: { type: Date, default: null },
+      triggeredByEmail: { type: String, default: '', trim: true, lowercase: true },
+      reason: { type: String, default: '', trim: true },
+      previousDistributorEmail: { type: String, default: '', trim: true, lowercase: true }
+    },
+    invoiceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Invoice',
+      default: null
+    },
+    invoiceNumber: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    syncStatus: {
+      type: String,
+      enum: ['SYNCED', 'PARTIAL', 'ERROR'],
+      default: 'SYNCED'
+    },
+    syncedAt: {
+      type: Date,
+      default: Date.now
+    },
     // Resolved strictly from verified ExternalSellerMapping
     companySellerId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -91,7 +178,13 @@ const externalOrderSchema = new mongoose.Schema(
     dealerSellerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Seller',
-      required: true,
+      default: null,
+      index: true
+    },
+    distributorSellerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Seller',
+      default: null,
       index: true
     },
     // Tenant-local counterparty records
@@ -243,6 +336,9 @@ const externalOrderSchema = new mongoose.Schema(
 externalOrderSchema.index({ sourceSystem: 1, externalOrderId: 1 }, { unique: true });
 externalOrderSchema.index({ companySellerId: 1, status: 1, createdAt: -1 });
 externalOrderSchema.index({ dealerSellerId: 1, status: 1, createdAt: -1 });
+externalOrderSchema.index({ distributorSellerId: 1, status: 1, createdAt: -1 });
+externalOrderSchema.index({ companySellerId: 1, district: 1, routingStatus: 1, createdAt: -1 });
+externalOrderSchema.index({ distributorSellerId: 1, routingStatus: 1, createdAt: -1 });
 externalOrderSchema.index(
   { companySellerId: 1, 'payment.gatewayPaymentId': 1 },
   {

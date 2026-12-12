@@ -1,28 +1,38 @@
 import { Invoice } from '../models/Invoice.js';
-import { Purchase } from '../models/Purchase.js';
-import { SalesReturn } from '../models/SalesReturn.js';
-import { PurchaseReturn } from '../models/PurchaseReturn.js';
 import { Seller } from '../models/Seller.js';
-import { Party } from '../models/Party.js';
+import { GSTRegistration } from '../models/GSTRegistration.js';
+import { GSTReturn } from '../models/GSTReturn.js';
+import { GSTFiling } from '../models/GSTFiling.js';
+import { GSTChallan } from '../models/GSTChallan.js';
+import { GSTPayment } from '../models/GSTPayment.js';
+import { GSTAuditLog } from '../models/GSTAuditLog.js';
 import { ApiError } from '../utils/apiError.js';
 import { ApiResponse } from '../utils/apiResponse.js';
+import {
+  isValidStateCode,
+  normalizeStateCode,
+  validateSellerGstProfile
+} from '../services/gstValidationService.js';
+import {
+  authorizeReturnFiling,
+  compileGstr1ForSeller,
+  compileGstr3bForSeller,
+  generateMockChallan,
+  initiateMockChallanPayment,
+  prepareReturnDraft,
+  reconcileChallanPaymentStatus,
+  reconcileFilingStatus,
+  requestFilingOtp,
+  reviewReturnDraft,
+  submitReturnFiling,
+  validateReturnDraft
+} from '../services/gstWorkflowService.js';
+import { getActiveGspAdapter, getDisabledSandboxAdapter } from '../services/gsp/gspAdapterFactory.js';
 
-/**
- * Filter date range helper
- */
-const getDateFilter = (from, to) => {
-  const filter = {};
-  if (from || to) {
-    filter.createdAt = {};
-    if (from) filter.createdAt.$gte = new Date(from);
-    if (to) {
-      const toDate = new Date(to);
-      toDate.setHours(23, 59, 59, 999);
-      filter.createdAt.$lte = toDate;
-    }
-  }
-  return filter;
-};
+const getReqMeta = (req) => ({
+  ipAddress: req.ip || '',
+  userAgent: req.get('user-agent') || ''
+});
 
 /**
  * 1. GSTR-1 Return Data & Table Compilation
@@ -30,133 +40,41 @@ const getDateFilter = (from, to) => {
 export const getGstr1Data = async (req, res, next) => {
   try {
     const { from, to } = req.query;
-    const dateFilter = getDateFilter(from, to);
-
-    // Fetch invoices
-    const invoices = await Invoice.find({
-      sellerId: req.sellerId,
-      status: 'ACTIVE',
-      ...dateFilter
-    }).populate('partyId', 'name gstin stateCode stateName');
-
-    // Fetch Credit Notes (Sales Returns)
-    const salesReturns = await SalesReturn.find({
-      sellerId: req.sellerId,
-      ...dateFilter
-    });
-
-    // 1. Table 4: B2B Invoices (parties with GSTIN)
-    const b2bInvoices = [];
-    // 2. Table 7: B2C (unregistered parties)
-    const b2cInvoices = [];
-    // 3. Table 12: HSN Summary
-    const hsnMap = new Map();
-
-    invoices.forEach((inv) => {
-      const gstin = inv.partyId?.gstin || inv.buyerDetails?.gstin || '';
-      const hasGstin = Boolean(gstin && gstin.trim().length === 15);
-
-      if (hasGstin) {
-        b2bInvoices.push({
-          gstin: gstin.trim().toUpperCase(),
-          partyName: inv.partyId?.name || inv.buyerDetails?.name || 'Party',
-          invoiceNumber: inv.invoiceNumber,
-          invoiceDate: inv.invoiceDate || inv.createdAt,
-          invoiceValue: inv.grandTotal,
-          pos: inv.partyId?.stateCode || req.seller?.stateCode || '27',
-          taxableValue: inv.totalTaxableAmount,
-          cgst: inv.totalCgst || 0,
-          sgst: inv.totalSgst || 0,
-          igst: inv.totalIgst || 0
-        });
-      } else {
-        b2cInvoices.push({
-          partyName: inv.buyerDetails?.name || inv.partyId?.name || 'Walk-in Consumer',
-          invoiceNumber: inv.invoiceNumber,
-          invoiceDate: inv.invoiceDate || inv.createdAt,
-          invoiceValue: inv.grandTotal,
-          pos: req.seller?.stateCode || '27',
-          taxableValue: inv.totalTaxableAmount,
-          cgst: inv.totalCgst || 0,
-          sgst: inv.totalSgst || 0,
-          igst: inv.totalIgst || 0
-        });
-      }
-
-      // Populate HSN Map
-      if (Array.isArray(inv.items)) {
-        inv.items.forEach((item) => {
-          const hsn = item.hsnCode || '3208';
-          const existing = hsnMap.get(hsn) || {
-            hsnCode: hsn,
-            description: item.productName || 'Paint & Coatings',
-            uqc: 'LTR',
-            totalQuantity: 0,
-            totalValue: 0,
-            taxableValue: 0,
-            cgst: 0,
-            sgst: 0,
-            igst: 0
-          };
-
-          existing.totalQuantity += (item.quantity || 1);
-          existing.taxableValue += (item.taxableAmount || 0);
-          existing.totalValue += (item.totalAmount || 0);
-          existing.cgst += (item.cgstAmount || 0);
-          existing.sgst += (item.sgstAmount || 0);
-          existing.igst += (item.igstAmount || 0);
-
-          hsnMap.set(hsn, existing);
-        });
-      }
-    });
-
-    // 4. Table 9B: Credit Notes
-    const creditNotes = salesReturns.map((sr) => ({
-      noteNumber: sr.returnNumber,
-      noteDate: sr.returnDate,
-      partyName: sr.partyName,
-      taxableValue: sr.taxableAmount,
-      cgst: sr.cgstAmount || 0,
-      sgst: sr.sgstAmount || 0,
-      igst: sr.igstAmount || 0,
-      totalAmount: sr.totalAmount,
-      reason: sr.reason
-    }));
-
-    // 5. Table 13: Document summary
-    const docSummary = {
-      invoices: {
-        total: invoices.length,
-        from: invoices[0]?.invoiceNumber || 'N/A',
-        to: invoices[invoices.length - 1]?.invoiceNumber || 'N/A'
-      },
-      creditNotes: {
-        total: salesReturns.length
-      }
-    };
-
-    const hsnSummary = Array.from(hsnMap.values()).map((h) => ({
-      ...h,
-      totalQuantity: Math.round(h.totalQuantity * 100) / 100,
-      totalValue: Math.round(h.totalValue * 100) / 100,
-      taxableValue: Math.round(h.taxableValue * 100) / 100,
-      cgst: Math.round(h.cgst * 100) / 100,
-      sgst: Math.round(h.sgst * 100) / 100,
-      igst: Math.round(h.igst * 100) / 100
-    }));
+    const compiled = await compileGstr1ForSeller(req.sellerId, from, to);
 
     return ApiResponse.success(
       res,
       {
-        b2b: b2bInvoices,
-        b2c: b2cInvoices,
-        creditNotes,
-        hsnSummary,
-        docSummary
+        b2b: compiled.b2b,
+        b2cl: compiled.b2cl,
+        b2c: compiled.b2c,
+        b2cs: compiled.b2cs,
+        creditNotes: compiled.creditNotes,
+        hsnSummary: compiled.hsnSummary,
+        docSummary: compiled.docSummary,
+        validation: compiled.validation
       },
       'GSTR-1 data prepared successfully'
     );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 1b. Strict GSTR-1 Validation Endpoint
+ */
+export const validateGstr1Return = async (req, res, next) => {
+  try {
+    const { from, to } = req.body || req.query;
+    const compiled = await compileGstr1ForSeller(req.sellerId, from, to);
+    if (!compiled.validation.isValid) {
+      throw ApiError.badRequest(
+        compiled.validation.errors[0]?.message || 'GSTR-1 validation failed',
+        compiled.validation.errors
+      );
+    }
+    return ApiResponse.success(res, compiled.validation, 'GSTR-1 validation passed');
   } catch (error) {
     next(error);
   }
@@ -168,71 +86,85 @@ export const getGstr1Data = async (req, res, next) => {
 export const exportGstr1Json = async (req, res, next) => {
   try {
     const { from, to } = req.query;
-    const dateFilter = getDateFilter(from, to);
+    const compiled = await compileGstr1ForSeller(req.sellerId, from, to);
 
-    const seller = await Seller.findById(req.sellerId);
-    const invoices = await Invoice.find({
-      sellerId: req.sellerId,
-      status: 'ACTIVE',
-      ...dateFilter
-    }).populate('partyId');
+    if (!compiled.validation.isValid) {
+      throw ApiError.badRequest(
+        compiled.validation.errors[0]?.message || 'Cannot export GSTR-1 JSON due to validation errors.',
+        compiled.validation.errors
+      );
+    }
 
-    const gstin = seller?.gstin || '27AAAAA0000A1Z5';
-    const fp = new Date().toISOString().slice(5, 7) + new Date().getFullYear();
+    const gstin = compiled.validation.sellerGstin;
+    const refDate = from ? new Date(from) : new Date();
+    const fp =
+      String(refDate.getMonth() + 1).padStart(2, '0') + String(refDate.getFullYear());
 
     const b2bGrouped = {};
-    const b2csList = [];
-
-    invoices.forEach((inv) => {
-      const buyerGstin = inv.partyId?.gstin || inv.buyerDetails?.gstin || '';
-      const hasGstin = Boolean(buyerGstin && buyerGstin.trim().length === 15);
-
-      if (hasGstin) {
-        const cleanGstin = buyerGstin.trim().toUpperCase();
-        if (!b2bGrouped[cleanGstin]) {
-          b2bGrouped[cleanGstin] = {
-            ctin: cleanGstin,
-            inv: []
-          };
-        }
-        b2bGrouped[cleanGstin].inv.push({
-          inum: inv.invoiceNumber,
-          idt: new Date(inv.invoiceDate || inv.createdAt).toISOString().slice(0, 10),
-          val: inv.grandTotal,
-          pos: inv.partyId?.stateCode || seller?.stateCode || '27',
-          rchrg: 'N',
-          itms: [
-            {
-              num: 1,
-              itm_det: {
-                txval: inv.totalTaxableAmount,
-                rt: 18,
-                camt: inv.totalCgst || 0,
-                samt: inv.totalSgst || 0,
-                iamt: inv.totalIgst || 0
-              }
-            }
-          ]
-        });
-      } else {
-        b2csList.push({
-          sply_ty: 'INTRA',
-          pos: seller?.stateCode || '27',
-          typ: 'OE',
-          txval: inv.totalTaxableAmount,
-          rt: 18,
-          camt: inv.totalCgst || 0,
-          samt: inv.totalSgst || 0,
-          iamt: inv.totalIgst || 0
-        });
+    compiled.b2b.forEach((entry) => {
+      if (!b2bGrouped[entry.gstin]) {
+        b2bGrouped[entry.gstin] = { ctin: entry.gstin, inv: [] };
       }
+      b2bGrouped[entry.gstin].inv.push({
+        inum: entry.invoiceNumber,
+        idt: new Date(entry.invoiceDate).toISOString().slice(0, 10),
+        val: entry.invoiceValue,
+        pos: entry.pos,
+        rchrg: 'N',
+        itms: [
+          {
+            num: 1,
+            itm_det: {
+              txval: entry.taxableValue,
+              rt: 18,
+              camt: entry.cgst,
+              samt: entry.sgst,
+              iamt: entry.igst
+            }
+          }
+        ]
+      });
     });
+
+    const b2clGrouped = {};
+    compiled.b2cl.forEach((entry) => {
+      if (!b2clGrouped[entry.pos]) {
+        b2clGrouped[entry.pos] = { pos: entry.pos, inv: [] };
+      }
+      b2clGrouped[entry.pos].inv.push({
+        inum: entry.invoiceNumber,
+        idt: new Date(entry.invoiceDate).toISOString().slice(0, 10),
+        val: entry.invoiceValue,
+        itms: [
+          {
+            num: 1,
+            itm_det: {
+              txval: entry.taxableValue,
+              rt: 18,
+              iamt: entry.igst
+            }
+          }
+        ]
+      });
+    });
+
+    const b2csList = compiled.b2cs.map((entry) => ({
+      sply_ty: entry.pos !== compiled.validation.sellerStateCode ? 'INTER' : 'INTRA',
+      pos: entry.pos,
+      typ: 'OE',
+      txval: entry.taxableValue,
+      rt: 18,
+      camt: entry.cgst,
+      samt: entry.sgst,
+      iamt: entry.igst
+    }));
 
     const gstr1Payload = {
       gstin,
       fp,
       version: 'GSTR1_3.0',
       b2b: Object.values(b2bGrouped),
+      b2cl: Object.values(b2clGrouped),
       b2cs: b2csList
     };
 
@@ -250,123 +182,37 @@ export const exportGstr1Json = async (req, res, next) => {
 export const getGstr3bData = async (req, res, next) => {
   try {
     const { from, to } = req.query;
-    const dateFilter = getDateFilter(from, to);
-
-    // 1. Outward Supplies (from Sales Invoices)
-    const salesInvoices = await Invoice.find({
-      sellerId: req.sellerId,
-      status: 'ACTIVE',
-      ...dateFilter
-    });
-
-    // 2. Sales Returns (reversing output tax)
-    const salesReturns = await SalesReturn.find({
-      sellerId: req.sellerId,
-      ...dateFilter
-    });
-
-    // 3. Inward Supplies (from Purchases - Eligible ITC)
-    const purchases = await Purchase.find({
-      sellerId: req.sellerId,
-      ...dateFilter
-    });
-
-    // 4. Purchase Returns (reversing input tax)
-    const purchaseReturns = await PurchaseReturn.find({
-      sellerId: req.sellerId,
-      ...dateFilter
-    });
-
-    // Compute Table 3.1: Outward Supplies Liability
-    let outTaxable = 0;
-    let outCgst = 0;
-    let outSgst = 0;
-    let outIgst = 0;
-
-    salesInvoices.forEach((inv) => {
-      outTaxable += (inv.totalTaxableAmount || 0);
-      outCgst += (inv.totalCgst || 0);
-      outSgst += (inv.totalSgst || 0);
-      outIgst += (inv.totalIgst || 0);
-    });
-
-    // Subtract Sales Returns
-    salesReturns.forEach((sr) => {
-      outTaxable -= (sr.taxableAmount || 0);
-      outCgst -= (sr.cgstAmount || 0);
-      outSgst -= (sr.sgstAmount || 0);
-      outIgst -= (sr.igstAmount || 0);
-    });
-
-    // Compute Table 4: Eligible ITC
-    let itcTaxable = 0;
-    let itcCgst = 0;
-    let itcSgst = 0;
-    let itcIgst = 0;
-
-    purchases.forEach((p) => {
-      const itemsTaxable = p.items?.reduce((s, it) => s + (it.taxableAmount || 0), 0) || 0;
-      const itemsCgst = p.items?.reduce((s, it) => s + (it.cgstAmount || 0), 0) || 0;
-      const itemsSgst = p.items?.reduce((s, it) => s + (it.sgstAmount || 0), 0) || 0;
-      const itemsIgst = p.items?.reduce((s, it) => s + (it.igstAmount || 0), 0) || 0;
-
-      itcTaxable += (p.subTotal ?? p.subtotal ?? itemsTaxable);
-      itcCgst += (p.totalCgst ?? itemsCgst);
-      itcSgst += (p.totalSgst ?? itemsSgst);
-      itcIgst += (p.totalIgst ?? itemsIgst);
-    });
-
-    // Subtract Purchase Returns (Debit Notes)
-    purchaseReturns.forEach((pr) => {
-      itcTaxable -= (pr.taxableAmount || 0);
-      itcCgst -= (pr.cgstAmount || 0);
-      itcSgst -= (pr.sgstAmount || 0);
-      itcIgst -= (pr.igstAmount || 0);
-    });
-
-    // Rounding
-    outTaxable = Math.max(0, Math.round(outTaxable * 100) / 100);
-    outCgst = Math.max(0, Math.round(outCgst * 100) / 100);
-    outSgst = Math.max(0, Math.round(outSgst * 100) / 100);
-    outIgst = Math.max(0, Math.round(outIgst * 100) / 100);
-
-    itcTaxable = Math.max(0, Math.round(itcTaxable * 100) / 100);
-    itcCgst = Math.max(0, Math.round(itcCgst * 100) / 100);
-    itcSgst = Math.max(0, Math.round(itcSgst * 100) / 100);
-    itcIgst = Math.max(0, Math.round(itcIgst * 100) / 100);
-
-    // Compute Net Tax Payable (Table 6.1)
-    const netCgstPayable = Math.max(0, Math.round((outCgst - itcCgst) * 100) / 100);
-    const netSgstPayable = Math.max(0, Math.round((outSgst - itcSgst) * 100) / 100);
-    const netIgstPayable = Math.max(0, Math.round((outIgst - itcIgst) * 100) / 100);
-    const totalNetPayable = Math.round((netCgstPayable + netSgstPayable + netIgstPayable) * 100) / 100;
+    const compiled = await compileGstr3bForSeller(req.sellerId, from, to);
 
     return ApiResponse.success(
       res,
       {
-        table31_outwardSupplies: {
-          taxableValue: outTaxable,
-          cgst: outCgst,
-          sgst: outSgst,
-          igst: outIgst,
-          totalOutputTax: Math.round((outCgst + outSgst + outIgst) * 100) / 100
-        },
-        table4_eligibleItc: {
-          taxableValue: itcTaxable,
-          cgst: itcCgst,
-          sgst: itcSgst,
-          igst: itcIgst,
-          totalItc: Math.round((itcCgst + itcSgst + itcIgst) * 100) / 100
-        },
-        table61_taxPayable: {
-          cgst: netCgstPayable,
-          sgst: netSgstPayable,
-          igst: netIgstPayable,
-          totalNetPayable
-        }
+        table31_outwardSupplies: compiled.table31_outwardSupplies,
+        table4_eligibleItc: compiled.table4_eligibleItc,
+        table61_taxPayable: compiled.table61_taxPayable,
+        validation: compiled.validation
       },
-      'GSTR-3B summary calculated successfully'
+      'GSTR-3B computation completed successfully'
     );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 3b. Strict GSTR-3B Validation Endpoint
+ */
+export const validateGstr3bReturn = async (req, res, next) => {
+  try {
+    const { from, to } = req.body || req.query;
+    const compiled = await compileGstr3bForSeller(req.sellerId, from, to);
+    if (!compiled.validation.isValid) {
+      throw ApiError.badRequest(
+        compiled.validation.errors[0]?.message || 'GSTR-3B validation failed',
+        compiled.validation.errors
+      );
+    }
+    return ApiResponse.success(res, compiled.validation, 'GSTR-3B validation passed');
   } catch (error) {
     next(error);
   }
@@ -388,9 +234,31 @@ export const generateEwayBillJson = async (req, res, next) => {
     }
 
     const seller = await Seller.findById(req.sellerId);
+    const sellerProfile = validateSellerGstProfile(seller);
+    if (!sellerProfile.isValid) {
+      throw ApiError.badRequest(
+        sellerProfile.errors[0]?.message || 'Seller GSTIN and state code are required for E-Way Bill generation.',
+        sellerProfile.errors
+      );
+    }
 
-    const fromGstin = seller?.gstin || '27AAAAA0000A1Z5';
+    const fromGstin = sellerProfile.gstin;
     const toGstin = invoice.partyId?.gstin || invoice.buyerDetails?.gstin || 'URP';
+    const toStateCode = normalizeStateCode(
+      invoice.partyId?.stateCode ||
+        (toGstin !== 'URP' && toGstin.length >= 2 ? toGstin.slice(0, 2) : '') ||
+        sellerProfile.stateCode
+    );
+
+    if (!isValidStateCode(toStateCode)) {
+      throw ApiError.badRequest('Valid recipient state code is required for E-Way Bill generation.');
+    }
+
+    const fromPincode = Number(seller?.address?.pincode);
+    const toPincode = Number(invoice.partyId?.address?.pincode);
+    if (!fromPincode || !toPincode) {
+      throw ApiError.badRequest('Valid origin and destination pincodes are required for E-Way Bill generation.');
+    }
 
     const ewayPayload = {
       supplyType: 'O',
@@ -404,17 +272,17 @@ export const generateEwayBillJson = async (req, res, next) => {
         .reverse()
         .join('/'),
       fromGstin,
-      fromTrdName: seller?.businessName || 'Paint Manufacturer',
-      fromAddr1: seller?.address?.street || 'Central Depot',
-      fromPlace: seller?.address?.city || 'Mumbai',
-      fromPincode: Number(seller?.address?.pincode) || 400001,
-      fromStateCode: Number(seller?.stateCode) || 27,
+      fromTrdName: seller.businessName || seller.tradeName,
+      fromAddr1: seller.address?.street || '',
+      fromPlace: seller.address?.city || '',
+      fromPincode,
+      fromStateCode: Number(sellerProfile.stateCode),
       toGstin,
       toTrdName: invoice.partyId?.name || invoice.buyerDetails?.name || 'Customer',
-      toAddr1: invoice.partyId?.address?.street || invoice.buyerDetails?.billingAddress || 'City Address',
-      toPlace: invoice.partyId?.address?.city || 'Local Market',
-      toPincode: Number(invoice.partyId?.address?.pincode) || 400001,
-      toStateCode: Number(invoice.partyId?.stateCode) || Number(seller?.stateCode) || 27,
+      toAddr1: invoice.partyId?.address?.street || invoice.buyerDetails?.billingAddress || '',
+      toPlace: invoice.partyId?.address?.city || '',
+      toPincode,
+      toStateCode: Number(toStateCode),
       totalValue: invoice.totalTaxableAmount,
       cgstValue: invoice.totalCgst || 0,
       sgstValue: invoice.totalSgst || 0,
@@ -424,14 +292,14 @@ export const generateEwayBillJson = async (req, res, next) => {
       transporterId: transporterId || '',
       transporterName: transporterName || 'Direct Logistics',
       transDocNo: invoice.invoiceNumber,
-      transMode: '1', // Road
-      vehicleNo: vehicleNumber || 'MH-12-AB-1234',
-      vehicleType: 'R', // Regular
+      transMode: '1',
+      vehicleNo: vehicleNumber || '',
+      vehicleType: 'R',
       itemList: invoice.items.map((it, idx) => ({
         itemNo: idx + 1,
         productName: it.productName,
         productDesc: it.packSize || 'Paint Container',
-        hsnCode: Number(it.hsnCode) || 3208,
+        hsnCode: Number(it.hsnCode),
         quantity: it.quantity,
         qtyUnit: 'LTR',
         taxableAmount: it.taxableAmount,
@@ -442,6 +310,349 @@ export const generateEwayBillJson = async (req, res, next) => {
     };
 
     return ApiResponse.success(res, ewayPayload, 'E-Way bill JSON prepared successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 5. Phase 2B — GST Return Filing Workflow Endpoints (Mock GSP Mode)
+ */
+export const listGstReturns = async (req, res, next) => {
+  try {
+    const { returnType, status } = req.query;
+    const filter = { sellerId: req.sellerId };
+    if (returnType) filter.returnType = returnType;
+    if (status) filter.status = status;
+
+    const returns = await GSTReturn.find(filter).sort({ returnPeriod: -1, createdAt: -1 }).lean();
+    return ApiResponse.success(res, returns, 'GST returns fetched successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getGstReturnById = async (req, res, next) => {
+  try {
+    const gstReturn = await GSTReturn.findOne({ _id: req.params.id, sellerId: req.sellerId }).lean();
+    if (!gstReturn) {
+      throw ApiError.notFound('GST return record not found');
+    }
+    return ApiResponse.success(res, gstReturn, 'GST return fetched successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const prepareGstReturnDraft = async (req, res, next) => {
+  try {
+    const { returnType, returnPeriod } = req.body;
+    const gstReturn = await prepareReturnDraft({
+      sellerId: req.sellerId,
+      returnType,
+      returnPeriod,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.created(res, gstReturn, 'GST return draft prepared successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const validateGstReturnById = async (req, res, next) => {
+  try {
+    const gstReturn = await validateReturnDraft({
+      sellerId: req.sellerId,
+      returnId: req.params.id,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(res, gstReturn, 'GST return validated successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const reviewGstReturnById = async (req, res, next) => {
+  try {
+    const gstReturn = await reviewReturnDraft({
+      sellerId: req.sellerId,
+      returnId: req.params.id,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(res, gstReturn, 'GST return marked as reviewed by taxpayer');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const requestGstFilingOtp = async (req, res, next) => {
+  try {
+    const otpSession = await requestFilingOtp({
+      sellerId: req.sellerId,
+      returnId: req.params.id,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(res, otpSession, 'Mock OTP/EVC session initiated');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const authorizeGstFiling = async (req, res, next) => {
+  try {
+    const { sessionRef, otp, authMode, taxpayerConfirmed } = req.body;
+    const gstReturn = await authorizeReturnFiling({
+      sellerId: req.sellerId,
+      returnId: req.params.id,
+      sessionRef,
+      otp,
+      authMode,
+      taxpayerConfirmed,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(res, gstReturn, 'GST return explicitly authorized for filing');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const submitGstFiling = async (req, res, next) => {
+  try {
+    const { idempotencyKey, authMode } = req.body;
+    const result = await submitReturnFiling({
+      sellerId: req.sellerId,
+      returnId: req.params.id,
+      idempotencyKey,
+      authMode,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(
+      res,
+      result,
+      result.idempotentReplay ? 'Idempotent filing replay returned' : 'GST return submission processed'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listGstFilings = async (req, res, next) => {
+  try {
+    const filings = await GSTFiling.find({ sellerId: req.sellerId })
+      .sort({ createdAt: -1 })
+      .lean();
+    return ApiResponse.success(res, filings, 'GST filings fetched successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const reconcileGstFiling = async (req, res, next) => {
+  try {
+    const result = await reconcileFilingStatus({
+      sellerId: req.sellerId,
+      filingId: req.params.id,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(res, result, 'GST filing status reconciled');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 6. Phase 2B — Mock PMT-06 Challan & CPIN/CIN Status Endpoints
+ */
+export const listGstChallans = async (req, res, next) => {
+  try {
+    const challans = await GSTChallan.find({ sellerId: req.sellerId })
+      .sort({ createdAt: -1 })
+      .lean();
+    const payments = await GSTPayment.find({ sellerId: req.sellerId })
+      .sort({ createdAt: -1 })
+      .lean();
+    return ApiResponse.success(res, { challans, payments }, 'GST challans fetched successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createGstChallan = async (req, res, next) => {
+  try {
+    const { returnPeriod, gstReturnId, taxBreakup, paymentMode, idempotencyKey } = req.body;
+    const result = await generateMockChallan({
+      sellerId: req.sellerId,
+      returnPeriod,
+      gstReturnId,
+      taxBreakup,
+      paymentMode,
+      idempotencyKey,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.created(res, result, 'Mock PMT-06 challan generated');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const initiateGstChallanPayment = async (req, res, next) => {
+  try {
+    const { paymentMode, bankName, taxpayerConfirmed, idempotencyKey } = req.body;
+    const result = await initiateMockChallanPayment({
+      sellerId: req.sellerId,
+      challanId: req.params.id,
+      paymentMode,
+      bankName,
+      taxpayerConfirmed,
+      idempotencyKey,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(res, result, 'Mock challan payment initiated');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const reconcileGstChallan = async (req, res, next) => {
+  try {
+    const result = await reconcileChallanPaymentStatus({
+      sellerId: req.sellerId,
+      challanId: req.params.id,
+      user: req.user,
+      meta: getReqMeta(req)
+    });
+    return ApiResponse.success(res, result, 'Mock challan payment status reconciled');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listGstAuditLogs = async (req, res, next) => {
+  try {
+    const logs = await GSTAuditLog.find({ sellerId: req.sellerId })
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean();
+    return ApiResponse.success(res, logs, 'GST audit logs fetched successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getGspHealthStatus = async (req, res, next) => {
+  try {
+    const active = getActiveGspAdapter();
+    const activeHealth = await active.healthCheck();
+    const sandboxHealth = await getDisabledSandboxAdapter().healthCheck();
+    return ApiResponse.success(
+      res,
+      { active: activeHealth, available: [activeHealth, sandboxHealth] },
+      'GSP adapter health fetched'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 7. Tenant-scoped GST Registration & GSTIN Profile (Read-only)
+ */
+export const getTenantGstRegistration = async (req, res, next) => {
+  try {
+    const [seller, registration] = await Promise.all([
+      Seller.findById(req.sellerId)
+        .select('businessName tradeName sellerType gstin pan stateCode stateName address contact status')
+        .lean(),
+      GSTRegistration.findOne({ sellerId: req.sellerId }).lean()
+    ]);
+
+    const validation = validateSellerGstProfile(seller);
+    return ApiResponse.success(
+      res,
+      {
+        seller,
+        registration,
+        validation: {
+          isValid: validation.isValid,
+          gstin: validation.gstin,
+          stateCode: validation.stateCode,
+          errors: validation.errors
+        }
+      },
+      'GST registration profile fetched'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * 8. Company Admin Read-Only Partner GST Monitoring Overview
+ * Restricted strictly to Company Admin / Super Admin via requireCompanyAdmin.
+ */
+export const getAdminGstMonitoringOverview = async (req, res, next) => {
+  try {
+    const [partners, returns, filings, challans, payments, auditLogs] = await Promise.all([
+      Seller.find({ sellerType: { $in: ['DEALER', 'DISTRIBUTOR'] } })
+        .select('businessName tradeName sellerType gstin stateCode stateName status')
+        .sort({ businessName: 1 })
+        .limit(100)
+        .lean(),
+      GSTReturn.find({})
+        .populate('sellerId', 'businessName sellerType gstin')
+        .sort({ updatedAt: -1 })
+        .limit(100)
+        .lean(),
+      GSTFiling.find({})
+        .populate('sellerId', 'businessName sellerType gstin')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      GSTChallan.find({})
+        .populate('sellerId', 'businessName sellerType gstin')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      GSTPayment.find({})
+        .populate('sellerId', 'businessName sellerType gstin')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      GSTAuditLog.find({})
+        .populate('sellerId', 'businessName sellerType gstin')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean()
+    ]);
+
+    const active = getActiveGspAdapter();
+    const activeHealth = await active.healthCheck();
+    const sandboxHealth = await getDisabledSandboxAdapter().healthCheck();
+
+    return ApiResponse.success(
+      res,
+      {
+        mode: 'MOCK',
+        readOnly: true,
+        partners,
+        returns,
+        filings,
+        challans,
+        payments,
+        auditLogs,
+        gspHealth: { active: activeHealth, available: [activeHealth, sandboxHealth] }
+      },
+      'Admin GST monitoring overview fetched'
+    );
   } catch (error) {
     next(error);
   }

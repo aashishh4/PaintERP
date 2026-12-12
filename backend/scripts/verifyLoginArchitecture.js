@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import mongoose from 'mongoose';
+import app from '../src/app.js';
 import { ENV } from '../src/config/env.js';
 import { User } from '../src/models/User.js';
 import { Seller } from '../src/models/Seller.js';
 import { RegistrationRequest } from '../src/models/RegistrationRequest.js';
 import { Invoice } from '../src/models/Invoice.js';
+import { Party } from '../src/models/Party.js';
 
-const API_BASE = 'http://127.0.0.1:5000/api/v1';
+let API_BASE = 'http://127.0.0.1:5000/api/v1';
 
 async function api(path, options = {}) {
   const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
@@ -30,23 +33,139 @@ async function runLoginArchitectureVerification() {
 
   await mongoose.connect(ENV.MONGODB_URI);
 
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  API_BASE = `http://127.0.0.1:${server.address().port}/api/v1`;
+
+  const ts = Date.now();
+  const adminEmail = `login.arch.admin.${ts}@painterp.test`;
+  const distEmail = `login.arch.dist.${ts}@painterp.test`;
+  const dealerEmail = `login.arch.dealer.${ts}@painterp.test`;
+  const adminPass = 'SecurePassword123!';
+  const partnerPass = 'Test@123456';
+
+  const tempSellerIds = [];
+  const tempUserIds = [];
+  const tempPartyIds = [];
+  const tempInvoiceIds = [];
+  let tempRegReqId = null;
+
   try {
     // -----------------------------------------------------------------
-    // 1. VERIFY SEEDED TEST ACCOUNTS IN DATABASE
+    // 1. SEED ISOLATED TEMPORARY ROLE ACCOUNTS IN DATABASE
     // -----------------------------------------------------------------
-    console.log('1. VERIFYING SEEDED ROLES & ACCOUNTS');
-    const adminUser = await User.findOne({ email: 'admin@alphapaints.com' });
-    const distUser = await User.findOne({ email: 'distributor.test@painterp.local' });
-    const dealerUser = await User.findOne({ email: 'dealer.test@painterp.local' });
+    console.log('1. VERIFYING ISOLATED ROLE & SELLER FIXTURES');
+    const adminSeller = await Seller.create({
+      businessName: `Login Arch Company ${ts}`,
+      sellerType: 'MANUFACTURER',
+      stateCode: '23',
+      stateName: 'Madhya Pradesh',
+      status: 'ACTIVE',
+    });
+    tempSellerIds.push(adminSeller._id);
+    const adminUser = await User.create({
+      name: 'Login Arch Company Admin',
+      email: adminEmail,
+      passwordHash: adminPass,
+      role: 'MANUFACTURER',
+      sellerId: adminSeller._id,
+      status: 'ACTIVE',
+      authProvider: 'LOCAL',
+    });
+    tempUserIds.push(adminUser._id);
 
-    assert.ok(adminUser, 'Company Admin account (admin@alphapaints.com) must exist');
-    assert.ok(distUser, 'Distributor test account (distributor.test@painterp.local) must exist');
-    assert.ok(dealerUser, 'Dealer test account (dealer.test@painterp.local) must exist');
+    const distSeller = await Seller.create({
+      businessName: `Login Arch Distributor ${ts}`,
+      sellerType: 'DISTRIBUTOR',
+      stateCode: '23',
+      stateName: 'Madhya Pradesh',
+      status: 'ACTIVE',
+    });
+    tempSellerIds.push(distSeller._id);
+    const distUser = await User.create({
+      name: 'Login Arch Distributor',
+      email: distEmail,
+      passwordHash: partnerPass,
+      role: 'DISTRIBUTOR',
+      sellerId: distSeller._id,
+      status: 'ACTIVE',
+      authProvider: 'LOCAL',
+    });
+    tempUserIds.push(distUser._id);
+
+    const dealerSeller = await Seller.create({
+      businessName: `Login Arch Dealer ${ts}`,
+      sellerType: 'DEALER',
+      stateCode: '23',
+      stateName: 'Madhya Pradesh',
+      status: 'ACTIVE',
+    });
+    tempSellerIds.push(dealerSeller._id);
+    const dealerUser = await User.create({
+      name: 'Login Arch Dealer',
+      email: dealerEmail,
+      passwordHash: partnerPass,
+      role: 'DEALER',
+      sellerId: dealerSeller._id,
+      status: 'ACTIVE',
+      authProvider: 'LOCAL',
+    });
+    tempUserIds.push(dealerUser._id);
+
+    // Seed an isolated Distributor invoice to guarantee cross-tenant 404/spoofing test runs
+    const tempParty = await Party.create({
+      sellerId: distSeller._id,
+      name: `Isolation Test Party ${ts}`,
+      partyType: 'CUSTOMER',
+      stateCode: '23',
+      stateName: 'Madhya Pradesh',
+      status: 'ACTIVE',
+    });
+    tempPartyIds.push(tempParty._id);
+    const tempDistInvoice = await Invoice.create({
+      sellerId: distSeller._id,
+      invoiceNumber: `TEST-ISO-${ts}`,
+      invoiceType: 'TAX_INVOICE',
+      supplyType: 'INTRA_STATE',
+      placeOfSupply: '23 - Madhya Pradesh',
+      partyId: tempParty._id,
+      buyerDetails: {
+        name: tempParty.name,
+        stateCode: '23',
+        stateName: 'Madhya Pradesh',
+      },
+      items: [
+        {
+          productId: new mongoose.Types.ObjectId(),
+          productName: 'Test Emulsion',
+          hsnCode: '32091090',
+          packSize: '1L',
+          quantity: 1,
+          unitPrice: 1000,
+          taxableAmount: 1000,
+          gstRate: 18,
+          cgstAmount: 90,
+          sgstAmount: 90,
+          igstAmount: 0,
+          totalAmount: 1180,
+        },
+      ],
+      totalTaxableAmount: 1000,
+      totalCgstAmount: 90,
+      totalSgstAmount: 90,
+      totalIgstAmount: 0,
+      totalTaxAmount: 180,
+      grandTotal: 1180,
+      dueAmount: 1180,
+      createdBy: distUser._id,
+    });
+    tempInvoiceIds.push(tempDistInvoice._id);
 
     assert.equal(adminUser.role, 'MANUFACTURER');
     assert.equal(distUser.role, 'DISTRIBUTOR');
     assert.equal(dealerUser.role, 'DEALER');
-    console.log('  [PASS] Verified Company Admin (MANUFACTURER), Distributor, and Dealer in DB\n');
+    console.log('  [PASS] Verified isolated Company Admin (MANUFACTURER), Distributor, and Dealer fixtures\n');
 
     // -----------------------------------------------------------------
     // 2. COMPANY ADMIN LOGIN: WEB ADMIN EXCLUSIVE
@@ -56,8 +175,8 @@ async function runLoginArchitectureVerification() {
     const adminWebLogin = await api('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'admin@alphapaints.com',
-        password: 'SecurePassword123',
+        email: adminEmail,
+        password: adminPass,
         clientType: 'web-admin',
       }),
     });
@@ -70,8 +189,8 @@ async function runLoginArchitectureVerification() {
     const adminMobileLogin = await api('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'admin@alphapaints.com',
-        password: 'SecurePassword123',
+        email: adminEmail,
+        password: adminPass,
         clientType: 'mobile',
       }),
     });
@@ -90,8 +209,8 @@ async function runLoginArchitectureVerification() {
     const distMobileLogin = await api('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'distributor.test@painterp.local',
-        password: 'Test@123456',
+        email: distEmail,
+        password: partnerPass,
         clientType: 'mobile',
       }),
     });
@@ -105,8 +224,8 @@ async function runLoginArchitectureVerification() {
     const distWebLogin = await api('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'distributor.test@painterp.local',
-        password: 'Test@123456',
+        email: distEmail,
+        password: partnerPass,
         clientType: 'web-admin',
       }),
     });
@@ -125,8 +244,8 @@ async function runLoginArchitectureVerification() {
     const dealerMobileLogin = await api('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'dealer.test@painterp.local',
-        password: 'Test@123456',
+        email: dealerEmail,
+        password: partnerPass,
         clientType: 'mobile',
       }),
     });
@@ -140,8 +259,8 @@ async function runLoginArchitectureVerification() {
     const dealerWebLogin = await api('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'dealer.test@painterp.local',
-        password: 'Test@123456',
+        email: dealerEmail,
+        password: partnerPass,
         clientType: 'web-admin',
       }),
     });
@@ -274,6 +393,7 @@ async function runLoginArchitectureVerification() {
     }
     assert.equal(regSubmit.status, 201, 'Mobile registration request must be created (HTTP 201)');
     const reqId = regSubmit.data.data.id || regSubmit.data.data.requestId || regSubmit.data.data._id;
+    tempRegReqId = reqId;
     console.log('  [PASS] Dealer registered from mobile app (Status: PENDING, Reference:', regSubmit.data.data.reference, ')');
 
     // 7B: Request appears in Company Web Admin
@@ -356,15 +476,21 @@ async function runLoginArchitectureVerification() {
     assert.equal(finalLogin.data.data.user.role, 'DEALER');
     console.log('  [PASS] Dealer logs into Mobile App with permanent credentials -> Direct Dashboard access');
 
-    // Clean up temporary test records
-    await RegistrationRequest.deleteOne({ _id: reqId });
-    await User.deleteOne({ email: regEmail });
-    await Seller.deleteOne({ _id: approveRes.data.data.sellerId });
+    if (approveRes.data?.data?.sellerId) {
+      tempSellerIds.push(approveRes.data.data.sellerId);
+    }
 
     console.log('\n======================================================================');
     console.log('🎉 ALL LOGIN ARCHITECTURE VERIFICATION TESTS PASSED SUCCESSFULLY! 🎉');
     console.log('======================================================================\n');
   } finally {
+    if (tempRegReqId) await RegistrationRequest.deleteOne({ _id: tempRegReqId }).catch(() => {});
+    if (tempInvoiceIds.length) await Invoice.deleteMany({ _id: { $in: tempInvoiceIds } }).catch(() => {});
+    if (tempPartyIds.length) await Party.deleteMany({ _id: { $in: tempPartyIds } }).catch(() => {});
+    if (tempUserIds.length) await User.deleteMany({ _id: { $in: tempUserIds } }).catch(() => {});
+    await User.deleteMany({ email: { $in: [adminEmail, distEmail, dealerEmail] } }).catch(() => {});
+    if (tempSellerIds.length) await Seller.deleteMany({ _id: { $in: tempSellerIds } }).catch(() => {});
+    await new Promise((resolve) => server.close(resolve));
     await mongoose.disconnect();
   }
 }

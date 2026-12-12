@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: painterp-backend
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: node src/server.js
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5000
+      - key: FIREBASE_PROJECT_ID
+        value: nature-tree
+      - key: MALL_CLIENT_MODE
+        value: firebase
+      - key: CORS_ORIGIN
+        value: https://painterp-production.web.app,https://painterp-production.firebaseapp.com
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FIREBASE_WEB_API_KEY
+        sync: false
+      - key: GOOGLE_WEB_CLIENT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false

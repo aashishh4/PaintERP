@@ -8,23 +8,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
  * Includes graceful fallback for isolated test harnesses without SafeAreaProvider.
  */
 export function useAppInsets() {
+  const androidStatus = Platform.OS === 'android' ? (StatusBar.currentHeight || 34) : 0;
   try {
     const insets = useSafeAreaInsets();
-    const androidStatus = Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0;
     const top = Math.max(insets?.top || 0, androidStatus);
-    const bottom = Math.max(insets?.bottom || 0, Platform.OS === 'android' ? 8 : 0);
+    const bottom = Math.max(insets?.bottom || 0, Platform.OS === 'android' ? 12 : 0);
 
     return {
       top,
       bottom,
       left: insets?.left || 0,
       right: insets?.right || 0,
-      insets: insets || { top: 0, bottom: 0, left: 0, right: 0 },
+      insets: insets || { top, bottom, left: 0, right: 0 },
     };
   } catch (_err) {
     // Graceful fallback for unit testing environments (e.g. Jest react-test-renderer)
-    const androidStatus = Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0;
-    const bottom = Platform.OS === 'android' ? 8 : 0;
+    const bottom = Platform.OS === 'android' ? 12 : 0;
     return {
       top: androidStatus,
       bottom,

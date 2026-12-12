@@ -18,12 +18,14 @@ import { apiClient } from '../../services/apiClient';
 import { useAppInsets } from '../../utils/useAppInsets';
 import { hasPermission, resolveWorkspaceRole } from '../../utils/roleUtils';
 import { useScreenFocusRefresh } from '../../utils/useScreenFocusRefresh';
+import { NtpAmbientBackground } from '../../components/NtpDesignPrimitives';
 import { colors, spacing } from '../../theme';
 
 export default function CatalogScreen({ navigation }) {
   const { profile } = useAuth();
   const roleInfo = resolveWorkspaceRole(profile);
   const canAddProduct = hasPermission(roleInfo, 'products:create');
+  const canEditProduct = hasPermission(roleInfo, 'products:update') || canAddProduct;
 
   const { top } = useAppInsets();
   const [products, setProducts] = useState([]);
@@ -31,9 +33,12 @@ export default function CatalogScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [stockByProduct, setStockByProduct] = useState({});
+  const [selectedProductDetail, setSelectedProductDetail] = useState(null);
 
-  // Add Product Modal
+  // Add / Edit Product Modal
   const [modalVisible, setModalVisible] = useState(false);
+  const [editingProductId, setEditingProductId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [name, setName] = useState('');
   const [brand, setBrand] = useState('Nature Tree Paints');
@@ -53,9 +58,29 @@ export default function CatalogScreen({ navigation }) {
 
   const fetchCatalog = useCallback(async () => {
     try {
-      const res = await apiClient.get('/products');
-      if (res.data?.success && Array.isArray(res.data.data)) {
-        setProducts(res.data.data);
+      const [prodRes, invRes] = await Promise.all([
+        apiClient.get('/products'),
+        apiClient.get('/inventory').catch(() => null),
+      ]);
+      if (prodRes.data?.success && Array.isArray(prodRes.data.data)) {
+        setProducts(prodRes.data.data);
+      }
+      if (invRes?.data?.success && Array.isArray(invRes.data.data)) {
+        const map = {};
+        invRes.data.data.forEach((inv) => {
+          const pid = String(inv.productId?._id || inv.productId || '');
+          if (!pid) return;
+          if (!map[pid]) {
+            map[pid] = { total: 0, bySize: {} };
+          }
+          const qty = Number(inv.availableStock ?? inv.currentStock ?? 0);
+          map[pid].total += qty;
+          if (inv.packSize) {
+            map[pid].bySize[inv.packSize] =
+              (map[pid].bySize[inv.packSize] || 0) + qty;
+          }
+        });
+        setStockByProduct(map);
       }
     } catch (err) {
       console.warn('Failed to load products:', err?.message);
@@ -111,12 +136,32 @@ export default function CatalogScreen({ navigation }) {
         shades: [{ code: 'SH-01', name: 'Brilliant White', hex: '#ffffff' }]
       };
 
-      const res = await apiClient.post('/products', payload);
-      if (res.data?.success) {
-        Alert.alert('Success', `Product ${res.data.data.name} added to catalog`);
-        setModalVisible(false);
-        setName('');
-        fetchCatalog();
+      if (editingProductId) {
+        const res = await apiClient.put(`/products/${editingProductId}`, {
+          name: name.trim(),
+          brand: brand.trim() || 'PaintERP Brand',
+          category,
+          finish,
+          packSizes: [
+            { size: '20L', unit: 'L', mrp: Math.round(price * 1.1), retailPrice: price },
+            { size: '4L', unit: 'L', mrp: Math.round(price * 0.25 * 1.1), retailPrice: Math.round(price * 0.25) }
+          ],
+        });
+        if (res.data?.success) {
+          Alert.alert('Updated', `Product ${res.data.data?.name || name} updated`);
+          setModalVisible(false);
+          setEditingProductId(null);
+          setName('');
+          fetchCatalog();
+        }
+      } else {
+        const res = await apiClient.post('/products', payload);
+        if (res.data?.success) {
+          Alert.alert('Success', `Product ${res.data.data.name} added to catalog`);
+          setModalVisible(false);
+          setName('');
+          fetchCatalog();
+        }
       }
     } catch (err) {
       Alert.alert('Error', err?.response?.data?.message || err?.message || 'Failed to create product');
@@ -126,15 +171,34 @@ export default function CatalogScreen({ navigation }) {
   };
 
   const renderProductItem = ({ item }) => {
+    const stockInfo = stockByProduct[String(item._id)] || { total: 0, bySize: {} };
     return (
-      <View style={styles.card}>
+      <TouchableOpacity
+        activeOpacity={0.82}
+        onPress={() => setSelectedProductDetail(item)}
+        style={styles.card}>
         <View style={styles.cardHeader}>
           <View style={{ flex: 1 }}>
             <Text style={styles.brandName}>{item.brand || 'PaintERP'}</Text>
             <Text style={styles.productName}>{item.name}</Text>
           </View>
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{item.category?.replace('_', ' ') || 'PAINT'}</Text>
+          <View style={{ alignItems: 'flex-end', gap: 4 }}>
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>{item.category?.replace('_', ' ') || 'PAINT'}</Text>
+            </View>
+            <View
+              style={[
+                styles.stockPill,
+                stockInfo.total <= 0 ? styles.stockPillEmpty : styles.stockPillOk,
+              ]}>
+              <Text
+                style={[
+                  styles.stockPillText,
+                  stockInfo.total <= 0 ? styles.stockPillTextEmpty : styles.stockPillTextOk,
+                ]}>
+                Stock: {stockInfo.total} units
+              </Text>
+            </View>
           </View>
         </View>
 
@@ -171,16 +235,17 @@ export default function CatalogScreen({ navigation }) {
 
         <View style={styles.cardFooter}>
           <Text style={styles.gstInfo}>
-            HSN: {item.hsnCode || '3209'} · GST: {item.gstRate || 18}%
+            HSN: {item.hsnCode || '3209'} · GST: {item.gstRate ?? 18}%
           </Text>
-          <Text style={styles.finishInfo}>Finish: {item.finish || 'Standard'}</Text>
+          <Text style={styles.finishInfo}>Finish: {item.finish || 'Standard'} · Tap for details</Text>
         </View>
-      </View>
+      </TouchableOpacity>
     );
   };
 
   return (
     <View style={styles.container}>
+      <NtpAmbientBackground />
       {/* Header with Safe Area Inset */}
       <View style={[styles.header, { paddingTop: top + 6 }]}>
         <View style={styles.titleRow}>
@@ -191,7 +256,15 @@ export default function CatalogScreen({ navigation }) {
           {canAddProduct ? (
             <TouchableOpacity
               style={styles.addBtn}
-              onPress={() => setModalVisible(true)}>
+              onPress={() => {
+                setEditingProductId(null);
+                setName('');
+                setBrand('Nature Tree Paints');
+                setCategory('INTERIOR_EMULSION');
+                setFinish('MATT');
+                setRetailPrice('3500');
+                setModalVisible(true);
+              }}>
               <Plus size={16} color={colors.white} />
               <Text style={styles.addBtnText}>Add Product</Text>
             </TouchableOpacity>
@@ -261,13 +334,142 @@ export default function CatalogScreen({ navigation }) {
         />
       )}
 
-      {/* Add Product Modal */}
+      {/* Product Details Modal */}
+      <Modal
+        visible={Boolean(selectedProductDetail)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedProductDetail(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.brandName}>
+                  {selectedProductDetail?.brand || 'Nature Tree Paints'}
+                </Text>
+                <Text style={styles.modalTitle} numberOfLines={2}>
+                  {selectedProductDetail?.name}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedProductDetail(null)}>
+                <X size={22} color={colors.muted} />
+              </TouchableOpacity>
+            </View>
+
+            {selectedProductDetail ? (
+              <ScrollView contentContainerStyle={{ paddingBottom: spacing.md }}>
+                <View style={styles.detailMetaGrid}>
+                  <View style={styles.detailMetaItem}>
+                    <Text style={styles.detailMetaLabel}>Category</Text>
+                    <Text style={styles.detailMetaValue}>
+                      {selectedProductDetail.category?.replace(/_/g, ' ') || 'PAINT'}
+                    </Text>
+                  </View>
+                  <View style={styles.detailMetaItem}>
+                    <Text style={styles.detailMetaLabel}>Brand</Text>
+                    <Text style={styles.detailMetaValue}>
+                      {selectedProductDetail.brand || 'Nature Tree Paints'}
+                    </Text>
+                  </View>
+                  <View style={styles.detailMetaItem}>
+                    <Text style={styles.detailMetaLabel}>GST Rate & HSN</Text>
+                    <Text style={styles.detailMetaValue}>
+                      {selectedProductDetail.gstRate ?? 18}% · HSN {selectedProductDetail.hsnCode || '3209'}
+                    </Text>
+                  </View>
+                  <View style={styles.detailMetaItem}>
+                    <Text style={styles.detailMetaLabel}>Total Stock</Text>
+                    <Text style={[styles.detailMetaValue, { color: colors.forestGreen }]}>
+                      {stockByProduct[String(selectedProductDetail._id)]?.total ?? 0} units
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={[styles.fieldLabel, { marginTop: spacing.md }]}>
+                  Pack Sizes, Pricing & Stock
+                </Text>
+                {(selectedProductDetail.packSizes || []).map((ps) => {
+                  const sizeStock =
+                    stockByProduct[String(selectedProductDetail._id)]?.bySize?.[ps.size] ?? 0;
+                  return (
+                    <View key={ps.size} style={styles.detailPackRow}>
+                      <View>
+                        <Text style={styles.detailPackTitle}>{ps.size}</Text>
+                        <Text style={styles.detailPackSub}>Stock: {sizeStock} units</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={styles.detailPackPrice}>
+                          Retail: ₹{ps.retailPrice || ps.mrp || 0}
+                        </Text>
+                        <Text style={styles.detailPackSub}>
+                          MRP: ₹{ps.mrp || ps.retailPrice || 0}
+                          {ps.distributorPrice ? ` · Dist: ₹${ps.distributorPrice}` : ''}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                })}
+
+                {selectedProductDetail.shades?.length > 0 ? (
+                  <View style={{ marginTop: spacing.md }}>
+                    <Text style={styles.fieldLabel}>Available Shades</Text>
+                    <View style={styles.shadesRowWrap}>
+                      {selectedProductDetail.shades.map((sh) => (
+                        <View key={sh.code || sh.name} style={styles.shadeChip}>
+                          <View
+                            style={[
+                              styles.shadeDot,
+                              { backgroundColor: sh.hex || '#ffffff' },
+                            ]}
+                          />
+                          <Text style={styles.shadeName}>
+                            {sh.name} {sh.code ? `(${sh.code})` : ''}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
+
+                {canEditProduct ? (
+                  <TouchableOpacity
+                    style={styles.saveBtn}
+                    onPress={() => {
+                      const prod = selectedProductDetail;
+                      const ps20 =
+                        prod.packSizes?.find((p) => p.size === '20L') ||
+                        prod.packSizes?.[0];
+                      setSelectedProductDetail(null);
+                      setEditingProductId(prod._id);
+                      setName(prod.name || '');
+                      setBrand(prod.brand || 'Nature Tree Paints');
+                      setCategory(prod.category || 'INTERIOR_EMULSION');
+                      setFinish(prod.finish || 'MATT');
+                      setRetailPrice(String(ps20?.retailPrice || ps20?.mrp || 3500));
+                      setModalVisible(true);
+                    }}>
+                    <Text style={styles.saveBtnText}>Edit Product & Price</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </ScrollView>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Add / Edit Product Modal */}
       <Modal visible={modalVisible} transparent animationType="slide">
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Add Product to Catalog</Text>
-              <TouchableOpacity onPress={() => setModalVisible(false)}>
+              <Text style={styles.modalTitle}>
+                {editingProductId ? 'Edit Product & Price' : 'Add Product to Catalog'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setModalVisible(false);
+                  setEditingProductId(null);
+                }}>
                 <X size={20} color={colors.muted} />
               </TouchableOpacity>
             </View>
@@ -363,7 +565,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.canvas
   },
   header: {
-    backgroundColor: colors.white,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
     paddingTop: spacing.lg,
     paddingHorizontal: spacing.md,
     borderBottomWidth: 1,
@@ -649,5 +851,77 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontSize: 14,
     fontWeight: '700'
+  },
+  stockPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  stockPillOk: {
+    backgroundColor: colors.emeraldSoft,
+  },
+  stockPillEmpty: {
+    backgroundColor: colors.redSoft,
+  },
+  stockPillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  stockPillTextOk: {
+    color: colors.forestGreen,
+  },
+  stockPillTextEmpty: {
+    color: colors.red,
+  },
+  detailMetaGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: spacing.xs,
+  },
+  detailMetaItem: {
+    width: '48%',
+    backgroundColor: colors.canvas,
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  detailMetaLabel: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: colors.muted,
+    marginBottom: 2,
+  },
+  detailMetaValue: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.navy,
+  },
+  detailPackRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: colors.canvas,
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  detailPackTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: colors.navy,
+  },
+  detailPackSub: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 1,
+  },
+  detailPackPrice: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.blue,
   }
 });

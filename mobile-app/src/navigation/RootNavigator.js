@@ -16,6 +16,7 @@ import CustomerListScreen from '../screens/parties/CustomerListScreen';
 import CustomerDetailScreen from '../screens/parties/CustomerDetailScreen';
 import MyDealersScreen from '../screens/parties/MyDealersScreen';
 import PurchaseEntryScreen from '../screens/purchases/PurchaseEntryScreen';
+import MallOrdersScreen from '../screens/purchases/MallOrdersScreen';
 import PaymentReceiptScreen from '../screens/payments/PaymentReceiptScreen';
 import LedgerScreen from '../screens/ledger/LedgerScreen';
 import PartyLedgerDetailScreen from '../screens/ledger/PartyLedgerDetailScreen';
@@ -30,6 +31,8 @@ import CreatePurchaseReturnScreen from '../screens/returns/CreatePurchaseReturnS
 import PurchaseReturnDetailScreen from '../screens/returns/PurchaseReturnDetailScreen';
 import StockMovementHistoryScreen from '../screens/inventory/StockMovementHistoryScreen';
 import ReportsScreen from '../screens/reports/ReportsScreen';
+import GstComplianceHubScreen from '../screens/gst/GstComplianceHubScreen';
+import NotificationsScreen from '../screens/main/NotificationsScreen';
 import AppHealthScreen from '../screens/main/AppHealthScreen';
 import ProfileScreen from '../screens/main/ProfileScreen';
 import ForceChangePasswordScreen from '../screens/auth/ForceChangePasswordScreen';
@@ -39,6 +42,7 @@ const GuardedCreateInvoice = withRoleGuard(CreateInvoiceScreen, 'CreateInvoice',
 const GuardedInvoiceDetail = withRoleGuard(InvoiceDetailScreen, 'InvoiceDetail', 'Invoice Details');
 const GuardedCustomerList = withRoleGuard(CustomerListScreen, 'CustomerList', 'Customers & Parties');
 const GuardedCustomerDetail = withRoleGuard(CustomerDetailScreen, 'CustomerDetail', 'Party Details');
+const GuardedMallOrders = withRoleGuard(MallOrdersScreen, 'MallOrders', 'NTP Partner Orders');
 const GuardedPurchaseEntry = withRoleGuard(PurchaseEntryScreen, 'PurchaseEntry', 'Purchase / Inward Stock');
 const GuardedPaymentReceipt = withRoleGuard(PaymentReceiptScreen, 'PaymentReceipt', 'Payment Receipts');
 const GuardedLedger = withRoleGuard(LedgerScreen, 'Ledger', 'Party Ledger');
@@ -54,6 +58,11 @@ const GuardedCreatePurchaseReturn = withRoleGuard(CreatePurchaseReturnScreen, 'C
 const GuardedPurchaseReturnDetail = withRoleGuard(PurchaseReturnDetailScreen, 'PurchaseReturnDetail', 'Purchase Return Details');
 const GuardedStockMovementHistory = withRoleGuard(StockMovementHistoryScreen, 'StockMovementHistory', 'Stock Movement History');
 const GuardedReports = withRoleGuard(ReportsScreen, 'Reports', 'Financial & GST Reports');
+const GuardedGstComplianceHub = withRoleGuard(
+  GstComplianceHubScreen,
+  'GstComplianceHub',
+  'GST Compliance Hub',
+);
 
 const Stack = createNativeStackNavigator();
 const MIN_SPLASH_MS = 900;
@@ -104,6 +113,7 @@ export default function RootNavigator() {
               <Stack.Screen name="InvoiceDetail" component={GuardedInvoiceDetail} />
               <Stack.Screen name="CustomerList" component={GuardedCustomerList} />
               <Stack.Screen name="CustomerDetail" component={GuardedCustomerDetail} />
+              <Stack.Screen name="MallOrders" component={GuardedMallOrders} />
               <Stack.Screen name="PurchaseEntry" component={GuardedPurchaseEntry} />
               <Stack.Screen name="PaymentReceipt" component={GuardedPaymentReceipt} />
               <Stack.Screen name="Ledger" component={GuardedLedger} />
@@ -119,6 +129,8 @@ export default function RootNavigator() {
               <Stack.Screen name="PurchaseReturnDetail" component={GuardedPurchaseReturnDetail} />
               <Stack.Screen name="StockMovementHistory" component={GuardedStockMovementHistory} />
               <Stack.Screen name="Reports" component={GuardedReports} />
+              <Stack.Screen name="GstComplianceHub" component={GuardedGstComplianceHub} />
+              <Stack.Screen name="Notifications" component={NotificationsScreen} />
               <Stack.Screen name="AppHealth" component={AppHealthScreen} />
               <Stack.Screen name="Profile" component={ProfileScreen} />
             </>

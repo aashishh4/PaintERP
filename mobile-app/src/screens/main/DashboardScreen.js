@@ -8,6 +8,7 @@ import {
   DashboardHeader,
   DashboardLoadingState,
 } from '../../components/DashboardShared';
+import { NtpAmbientBackground } from '../../components/NtpDesignPrimitives';
 import DistributorDashboardScreen from './DistributorDashboardScreen';
 import DealerDashboardScreen from './DealerDashboardScreen';
 import { apiClient } from '../../services/apiClient';
@@ -18,6 +19,7 @@ import { colors, spacing } from '../../theme';
 export default function DashboardScreen({ navigation }) {
   const { profile, signOut } = useAuth();
   const [summary, setSummary] = useState(null);
+  const [alertCount, setAlertCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -36,7 +38,30 @@ export default function DashboardScreen({ navigation }) {
       if (!response.data?.success || !response.data?.data) {
         throw new Error('Invalid dashboard response from server.');
       }
-      setSummary(response.data.data);
+      const dashData = response.data.data;
+      setSummary(dashData);
+
+      // Compute combined live alert badge (Low Stock + Pending NTP Mall Orders + Unpaid Bills)
+      const mallEndpoint = roleInfo.isDistributor
+        ? '/integrations/mall/distributor/orders'
+        : '/integrations/mall/dealer/orders';
+      const [mallRes, invRes] = await Promise.all([
+        apiClient.get(mallEndpoint).catch(() => null),
+        apiClient.get('/invoices').catch(() => null),
+      ]);
+      const lowCount =
+        dashData?.metrics?.lowStockCount ?? dashData?.lowStockItems?.length ?? 0;
+      const pendingMallCount = Array.isArray(mallRes?.data?.data)
+        ? mallRes.data.data.filter(
+            (o) =>
+              !o.grn?.dealerPurchaseId &&
+              !['DELIVERED', 'SETTLED', 'CANCELLED', 'REFUNDED'].includes(o.status),
+          ).length
+        : 0;
+      const dueInvCount = Array.isArray(invRes?.data?.data)
+        ? invRes.data.data.filter((inv) => Number(inv.dueAmount || 0) > 0).length
+        : 0;
+      setAlertCount(lowCount + pendingMallCount + dueInvCount);
     } catch (requestError) {
       setSummary(null);
       setError(
@@ -48,7 +73,7 @@ export default function DashboardScreen({ navigation }) {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [roleInfo.isValid]);
+  }, [roleInfo.isValid, roleInfo.isDistributor]);
 
   const { refreshNow } = useScreenFocusRefresh(loadSummary, {
     navigation,
@@ -95,12 +120,15 @@ export default function DashboardScreen({ navigation }) {
 
   return (
     <View style={styles.screen}>
+      <NtpAmbientBackground />
       <DashboardHeader
         ownerName={ownerName}
         businessName={businessName}
         roleBadgeText={roleInfo.roleBadgeText}
         isDealer={roleInfo.isDealer}
         onPressProfile={() => navigation.navigate('Profile')}
+        onPressAlerts={() => navigation.navigate('Notifications')}
+        alertCount={alertCount}
       />
 
       {loading ? (

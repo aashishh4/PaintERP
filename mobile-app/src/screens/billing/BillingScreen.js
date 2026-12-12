@@ -16,6 +16,7 @@ import NetworkErrorBanner from '../../components/NetworkErrorBanner';
 import { useAppInsets } from '../../utils/useAppInsets';
 import { hasPermission, resolveWorkspaceRole } from '../../utils/roleUtils';
 import { useScreenFocusRefresh } from '../../utils/useScreenFocusRefresh';
+import { NtpAmbientBackground } from '../../components/NtpDesignPrimitives';
 import { colors, spacing } from '../../theme';
 
 export default function BillingScreen({ navigation }) {
@@ -162,6 +163,7 @@ export default function BillingScreen({ navigation }) {
 
   return (
     <View style={styles.container}>
+      <NtpAmbientBackground />
       {/* Header with Safe Area Inset */}
       <View style={[styles.topBar, { paddingTop: top + 6 }]}>
         <View>
@@ -282,7 +284,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingTop: spacing.lg,
     paddingBottom: spacing.sm,
-    backgroundColor: colors.white,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
     borderBottomWidth: 1,
     borderBottomColor: colors.border
   },

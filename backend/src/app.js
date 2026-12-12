@@ -27,9 +27,6 @@ import godownRoutes from './routes/godownRoutes.js';
 import purchaseLifecycleRoutes from './routes/purchaseLifecycleRoutes.js';
 import gstComplianceRoutes from './routes/gstComplianceRoutes.js';
 import bankingRoutes from './routes/bankingRoutes.js';
-import manufacturingRoutes from './routes/manufacturingRoutes.js';
-import crmRoutes from './routes/crmRoutes.js';
-import payrollRoutes from './routes/payrollRoutes.js';
 import systemErrorRoutes from './routes/systemErrorRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import distributorRoutes from './routes/distributorRoutes.js';
@@ -44,16 +41,39 @@ import { resolveSellerContext } from './middleware/sellerContext.js';
 const app = express();
 
 // Security and utility middlewares
-app.use(helmet());
+const allowedOrigins = (ENV.CORS_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter((origin) => origin && origin !== '*');
+
+if (ENV.NODE_ENV === 'production' && allowedOrigins.length === 0) {
+  throw new Error('Production CORS_ORIGIN must contain approved origins.');
+}
+
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow any web admin, localhost, emulator, or mobile request
-      callback(null, true);
+      // Native mobile apps and server-to-server requests may not send Origin.
+      if (!origin) return callback(null, true);
+
+      // Local development only.
+      if (
+        ENV.NODE_ENV !== 'production' &&
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+      ) {
+        return callback(null, true);
+      }
+
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      return callback(new Error('Origin not allowed by CORS'));
     },
     credentials: true
   })
 );
+
 app.use(
   express.json({
     limit: '10mb',
@@ -102,9 +122,6 @@ app.use('/api/v1/godowns', godownRoutes);
 app.use('/api/v1/purchases/lifecycle', purchaseLifecycleRoutes);
 app.use('/api/v1/gst', gstComplianceRoutes);
 app.use('/api/v1/banking', bankingRoutes);
-app.use('/api/v1/manufacturing', manufacturingRoutes);
-app.use('/api/v1/crm', crmRoutes);
-app.use('/api/v1/payroll', payrollRoutes);
 app.use('/api/v1/system/errors', systemErrorRoutes);
 
 app.use('/api/v1/users', userRoutes);

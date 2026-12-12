@@ -42,12 +42,12 @@ export default function MainTabs() {
       backBehavior="initialRoute"
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: colors.blue,
-        tabBarInactiveTintColor: '#64748B',
+        tabBarActiveTintColor: '#7F1D1D',
+        tabBarInactiveTintColor: '#6B7280',
         tabBarLabelPosition: 'below-icon',
         tabBarHideOnKeyboard: true,
         tabBarLabelStyle: {
-          fontSize: 10,
+          fontSize: 10.5,
           fontWeight: '700',
           marginTop: 2,
           marginBottom: 3,
@@ -60,16 +60,18 @@ export default function MainTabs() {
         },
         tabBarStyle: {
           backgroundColor: colors.white,
-          borderTopColor: colors.border,
+          borderTopColor: '#EFECE6',
           borderTopWidth: 1,
+          borderTopLeftRadius: 20,
+          borderTopRightRadius: 20,
           height: tabHeight,
           paddingBottom: bottomInset,
           paddingTop: 6,
-          elevation: 10,
+          elevation: 12,
           shadowColor: '#000',
-          shadowOffset: { width: 0, height: -2 },
-          shadowOpacity: 0.06,
-          shadowRadius: 4,
+          shadowOffset: { width: 0, height: -3 },
+          shadowOpacity: 0.08,
+          shadowRadius: 8,
         },
       }}>
       <Tab.Screen
@@ -135,6 +137,6 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   tabIconContainerFocused: {
-    backgroundColor: colors.blueSoft,
+    backgroundColor: 'transparent',
   },
 });

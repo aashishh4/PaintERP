@@ -26,8 +26,25 @@ const userSchema = new mongoose.Schema(
     },
     passwordHash: {
       type: String,
-      required: [true, 'Password is required'],
+      required: [
+        function () {
+          return this.authProvider !== 'FIREBASE_MALL';
+        },
+        'Password is required'
+      ],
+      default: undefined,
       select: false
+    },
+    authProvider: {
+      type: String,
+      enum: ['LOCAL', 'FIREBASE_MALL'],
+      default: 'LOCAL',
+      index: true
+    },
+    firebaseUid: {
+      type: String,
+      trim: true,
+      default: undefined
     },
     role: {
       type: String,
@@ -122,14 +139,25 @@ const userSchema = new mongoose.Schema(
   }
 );
 
+userSchema.index(
+  { firebaseUid: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { firebaseUid: { $type: 'string' } }
+  }
+);
+
 userSchema.pre('save', async function (next) {
-  if (!this.isModified('passwordHash')) return next();
+  if (!this.isModified('passwordHash') || !this.passwordHash) return next();
   const salt = await bcrypt.genSalt(10);
   this.passwordHash = await bcrypt.hash(this.passwordHash, salt);
   next();
 });
 
 userSchema.methods.comparePassword = async function (candidatePassword) {
+  if (this.authProvider === 'FIREBASE_MALL' || !this.passwordHash) {
+    return false;
+  }
   return bcrypt.compare(candidatePassword, this.passwordHash);
 };
 

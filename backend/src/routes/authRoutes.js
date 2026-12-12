@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import {
   registerSeller,
   login,
+  loginWithGoogleMall,
   getCurrentUser,
   createStaff,
   getStaffMembers,
@@ -52,7 +54,19 @@ router.post(
   '/registration-requests/status-check',
   registrationRequestController.checkRegistrationStatus
 );
+const googleMallSsoLimiter = rateLimit({
+  windowMs: Math.max(1000, Number(process.env.GOOGLE_SSO_RATE_WINDOW_MS) || 15 * 60 * 1000),
+  max: Math.max(1, Number(process.env.GOOGLE_SSO_RATE_MAX) || 30),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many authentication attempts. Please try again later.'
+  }
+});
+
 router.post('/login', login);
+router.post('/google-mall', googleMallSsoLimiter, loginWithGoogleMall);
 router.post('/forgot-password', forgotPassword);
 router.post('/reset-password', resetPassword);
 router.post('/setup-password', setupPassword);

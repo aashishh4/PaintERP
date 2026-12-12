@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 export const EXTERNAL_SOURCE_SYSTEMS = ['MALL_APP'];
-export const EXTERNAL_SELLER_ENTITY_TYPES = ['COMPANY', 'DEALER'];
+export const EXTERNAL_SELLER_ENTITY_TYPES = ['COMPANY', 'DEALER', 'DISTRIBUTOR'];
 
 /**
  * Verified mapping between external Mall Ordering App partner IDs and internal PaintERP Seller IDs.

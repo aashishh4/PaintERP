@@ -22,12 +22,15 @@ export const colors = {
   blueDark: '#1D4ED8',
   blueSoft: '#EFF6FF',
 
-  // Neutrals & Surfaces
+  // Neutrals & Surfaces (NTP warm cream & clean white palette)
   muted: '#64748B',
   mutedLight: '#94A3B8',
-  border: '#E2E8F0',
-  borderDark: '#CBD5E1',
-  canvas: '#F8FAFC',
+  border: '#EAE4DC',
+  borderDark: '#D6CFC4',
+  canvas: '#F7F3ED',
+  pastelMint: '#DDF2E8',
+  pastelCream: '#F7F3ED',
+  headerText: '#111827',
   white: '#FFFFFF',
 
   // Semantic Status Tones

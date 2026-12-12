@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
   Building2,
   BookOpen,
   Truck,
+  ShoppingBag,
   CreditCard,
   Receipt,
   RotateCcw,
@@ -28,6 +29,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { BRAND } from '../../config/branding';
 import { useAppInsets } from '../../utils/useAppInsets';
 import { canAccessRoute, resolveWorkspaceRole } from '../../utils/roleUtils';
+import { NtpAmbientBackground } from '../../components/NtpDesignPrimitives';
 import { colors, spacing } from '../../theme';
 
 const LOGO_SOURCE = require('../../assets/logo.jpg');
@@ -40,7 +42,7 @@ export default function MoreMenuScreen({ navigation }) {
   const seller = profile?.seller || {};
   const user = profile?.user || {};
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     Alert.alert(
       'Sign Out',
       'Are you sure you want to sign out?',
@@ -60,7 +62,7 @@ export default function MoreMenuScreen({ navigation }) {
       ],
       { cancelable: true },
     );
-  };
+  }, [signOut]);
 
   const menuSections = useMemo(() => {
     const networkAndParties = [];
@@ -113,6 +115,18 @@ export default function MoreMenuScreen({ navigation }) {
     }
 
     const operationsAndFinance = [];
+
+    if (canAccessRoute(roleInfo, 'MallOrders')) {
+      operationsAndFinance.push({
+        key: 'mall-orders',
+        testID: 'more-item-mall-orders',
+        label: 'NTP Partner Orders',
+        sub: 'View synced Nature Tree Paints orders & receive into stock/purchase',
+        icon: ShoppingBag,
+        color: colors.amber,
+        onPress: () => navigation.navigate('MallOrders'),
+      });
+    }
 
     if (canAccessRoute(roleInfo, 'PurchaseEntry')) {
       operationsAndFinance.push({
@@ -192,6 +206,18 @@ export default function MoreMenuScreen({ navigation }) {
 
     const complianceAndReports = [];
 
+    if (canAccessRoute(roleInfo, 'GstComplianceHub')) {
+      complianceAndReports.push({
+        key: 'gst-compliance-hub',
+        testID: 'more-item-gst-compliance-hub',
+        label: 'GST Compliance Hub (MOCK)',
+        sub: 'GSTR-1/3B filing workflow, mock OTP authorization & PMT-06 challans',
+        icon: FileSpreadsheet,
+        color: colors.forestGreen,
+        onPress: () => navigation.navigate('GstComplianceHub'),
+      });
+    }
+
     if (canAccessRoute(roleInfo, 'Reports')) {
       complianceAndReports.push({
         key: 'gst-reports',
@@ -259,10 +285,11 @@ export default function MoreMenuScreen({ navigation }) {
     });
 
     return sections;
-  }, [roleInfo, navigation]);
+  }, [roleInfo, navigation, handleLogout]);
 
   return (
     <View style={styles.container} testID="more-menu-screen">
+      <NtpAmbientBackground />
       {/* Top Header with Safe Area Inset */}
       <View style={[styles.header, { paddingTop: top + 6 }]}>
         <View style={styles.headerRow}>
@@ -379,7 +406,7 @@ const styles = StyleSheet.create({
   header: {
     paddingHorizontal: spacing.md,
     paddingBottom: spacing.sm,
-    backgroundColor: colors.white,
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },

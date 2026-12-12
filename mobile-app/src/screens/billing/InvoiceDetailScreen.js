@@ -24,12 +24,14 @@ import {
 } from 'lucide-react-native';
 import AppHeader from '../../components/AppHeader';
 import { apiClient } from '../../services/apiClient';
+import { readToken } from '../../services/sessionStore';
 import { colors, spacing } from '../../theme';
 
 export default function InvoiceDetailScreen({ route, navigation }) {
   const { invoiceId } = route.params || {};
   const [invoice, setInvoice] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [ewayLoading, setEwayLoading] = useState(false);
 
   const fetchInvoice = useCallback(async () => {
     try {
@@ -76,16 +78,41 @@ export default function InvoiceDetailScreen({ route, navigation }) {
   const handleDownloadPdf = async () => {
     if (!invoice) return;
     try {
-      const pdfUrl = `${apiClient.defaults.baseURL}/invoices/${invoice._id}/pdf`;
-      const supported = await Linking.canOpenURL(pdfUrl);
-      if (supported) {
-        await Linking.openURL(pdfUrl);
-      } else {
-        // Fallback open directly
-        await Linking.openURL(pdfUrl);
-      }
+      const token = await readToken();
+      const basePdfUrl = `${apiClient.defaults.baseURL}/invoices/${invoice._id}/pdf`;
+      const pdfUrl = token
+        ? `${basePdfUrl}?token=${encodeURIComponent(token)}`
+        : basePdfUrl;
+      await Linking.openURL(pdfUrl);
     } catch (err) {
-      Alert.alert('Download Link', `PDF URL: ${apiClient.defaults.baseURL}/invoices/${invoice._id}/pdf`);
+      Alert.alert(
+        'PDF Error',
+        err?.message || 'Unable to open Invoice PDF in browser.',
+      );
+    }
+  };
+
+  const handleGenerateEwayBill = async () => {
+    if (!invoice) return;
+    setEwayLoading(true);
+    try {
+      const res = await apiClient.post('/gst/eway-bill/json', {
+        invoiceId: invoice._id,
+      });
+      const payload = res.data?.data ?? res.data;
+      await Share.share({
+        title: `E-Way Bill JSON - ${invoice.invoiceNumber}`,
+        message: JSON.stringify(payload, null, 2),
+      });
+    } catch (err) {
+      Alert.alert(
+        'E-Way Bill Error',
+        err?.response?.data?.message ||
+          err?.message ||
+          'Unable to generate E-Way Bill JSON.',
+      );
+    } finally {
+      setEwayLoading(false);
     }
   };
 
@@ -283,6 +310,17 @@ export default function InvoiceDetailScreen({ route, navigation }) {
             <Text style={styles.shareBtnText}>Share Invoice</Text>
           </TouchableOpacity>
         </View>
+
+        <TouchableOpacity
+          style={[styles.ewayBtn, ewayLoading && { opacity: 0.7 }]}
+          disabled={ewayLoading}
+          onPress={handleGenerateEwayBill}>
+          {ewayLoading ? (
+            <ActivityIndicator size="small" color={colors.white} />
+          ) : (
+            <Text style={styles.ewayBtnText}>Generate / Share E-Way Bill JSON</Text>
+          )}
+        </TouchableOpacity>
       </ScrollView>
     </View>
   );
@@ -493,5 +531,18 @@ const styles = StyleSheet.create({
   errorText: {
     color: colors.red,
     fontSize: 14
+  },
+  ewayBtn: {
+    marginTop: spacing.sm,
+    backgroundColor: colors.navy,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  ewayBtnText: {
+    color: colors.white,
+    fontSize: 13.5,
+    fontWeight: '700'
   }
 });

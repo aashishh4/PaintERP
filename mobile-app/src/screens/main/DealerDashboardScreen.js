@@ -22,12 +22,17 @@ import {
 import {
   LowStockAlertsCard,
   MetricCard,
-  QuickActionsStrip,
   RecentInvoicesCard,
   SalesActivityChart,
   formatINR,
   formatUnits,
 } from '../../components/DashboardShared';
+import {
+  NtpGradientBannerCard,
+  NtpGradientBorderTile,
+  NtpPromoBanner,
+  NtpSearchPill,
+} from '../../components/NtpDesignPrimitives';
 import { colors, spacing } from '../../theme';
 
 /**
@@ -105,7 +110,116 @@ export default function DealerDashboardScreen({
           tintColor={colors.forestGreen}
         />
       }>
-      {/* Dealer Retail Store Hero Banner */}
+      {/* NTP Pill Search Bar */}
+      <NtpSearchPill
+        placeholder="Search paints, primers, emulsions, SKU..."
+        onPress={() => navigation.navigate('Products')}
+      />
+
+      {/* NTP Categories / Overview Horizontal Gradient Carousel */}
+      <Text style={styles.ntpSectionTitle}>Categories & Overview</Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.carouselContent}
+        style={styles.carouselWrap}>
+        <NtpGradientBannerCard
+          id="dlr-sales"
+          eyebrow="Today's Counter Sales"
+          title="Counter Revenue"
+          value={formatINR(metrics.todaySales ?? 0)}
+          valueTestID="dealer-today-sales"
+          subtitle={`Monthly: ${formatINR(metrics.monthlySales ?? 0)}`}
+          gradientColors={['#5B67CA', '#B558D4', '#F3AF8E']}
+          icon={Store}
+          onPress={() => navigation.navigate('Billing')}
+        />
+        <NtpGradientBannerCard
+          id="dlr-stock"
+          eyebrow="Store Inventory"
+          title="Stock Valuation"
+          value={formatINR(metrics.availableStockValue ?? 0)}
+          subtitle={`${formatUnits(metrics.availableStockUnits ?? 0)} units available`}
+          gradientColors={['#0284C7', '#2563EB', '#6366F1']}
+          icon={Boxes}
+          onPress={() => navigation.navigate('Inventory')}
+        />
+        <NtpGradientBannerCard
+          id="dlr-recv"
+          eyebrow="Customer Dues"
+          title="Receivables"
+          value={formatINR(metrics.totalReceivables ?? 0)}
+          subtitle="Tap to open party ledger"
+          gradientColors={['#059669', '#0D9488', '#34D399']}
+          icon={ArrowDownLeft}
+          onPress={() => navigation.navigate('Ledger')}
+        />
+        <NtpGradientBannerCard
+          id="dlr-purch"
+          eyebrow="Distributor Supply"
+          title="Total Purchase"
+          value={formatINR(metrics.totalPurchases ?? 0)}
+          subtitle={`Payables: ${formatINR(metrics.totalPayables ?? 0)}`}
+          gradientColors={['#D97706', '#EA580C', '#F59E0B']}
+          icon={Truck}
+          onPress={() => navigation.navigate('PurchaseEntry')}
+        />
+      </ScrollView>
+
+      {/* NTP Specialized Services 2x2 Gradient-Bordered Grid */}
+      <Text style={styles.ntpSectionTitle}>Specialized Operations</Text>
+      <View style={styles.servicesGrid}>
+        <NtpGradientBorderTile
+          id="dlr-qa-bill"
+          testID="dealer-qa-new-bill"
+          eyebrow="Counter Billing"
+          title="New Bill"
+          icon={ReceiptText}
+          iconColor="#2563EB"
+          borderColors={['#2563EB', '#06B6D4']}
+          onPress={() => navigation.navigate('CreateInvoice')}
+        />
+        <NtpGradientBorderTile
+          id="dlr-qa-cust"
+          testID="dealer-qa-customers"
+          eyebrow="Party Network"
+          title="Customers"
+          icon={Users}
+          iconColor="#DB2777"
+          borderColors={['#DB2777', '#F59E0B']}
+          onPress={() => navigation.navigate('CustomerList')}
+        />
+        <NtpGradientBorderTile
+          id="dlr-qa-stock"
+          testID="dealer-qa-purchase"
+          eyebrow="At Your Store"
+          title="Stock In"
+          icon={Truck}
+          iconColor="#7C3AED"
+          borderColors={['#7C3AED', '#EC4899']}
+          onPress={() => navigation.navigate('PurchaseEntry')}
+        />
+        <NtpGradientBorderTile
+          id="dlr-qa-pay"
+          testID="dealer-qa-payments"
+          eyebrow="Quick Entry"
+          title="Collect"
+          icon={CreditCard}
+          iconColor="#E11D48"
+          borderColors={['#E11D48', '#F59E0B']}
+          onPress={() => navigation.navigate('PaymentReceipt')}
+        />
+      </View>
+
+      {/* NTP Featured Promo Banner */}
+      <NtpPromoBanner
+        title="NTP PARTNER ORDERS"
+        subtitle="Sync Nature Tree Partner Orders & Receive Stock"
+        ctaLabel="Open"
+        onPress={() => navigation.navigate('MallOrders')}
+      />
+
+      {/* Dealer Retail Store Summary Card */}
       <View style={styles.hero}>
         <View style={styles.heroHeaderRow}>
           <View style={styles.heroIcon}>
@@ -113,13 +227,9 @@ export default function DealerDashboardScreen({
           </View>
           <View>
             <Text style={styles.heroEyebrow}>DEALER STORE OVERVIEW</Text>
-            <Text style={styles.heroLabel}>TODAY'S COUNTER SALES</Text>
+            <Text style={styles.heroLabel}>MONTHLY & PURCHASE SUMMARY</Text>
           </View>
         </View>
-
-        <Text style={styles.heroValue} testID="dealer-today-sales">
-          {formatINR(metrics.todaySales ?? 0)}
-        </Text>
 
         <View style={styles.heroSplitRow}>
           <View style={styles.heroSplitCol}>
@@ -137,9 +247,6 @@ export default function DealerDashboardScreen({
           </View>
         </View>
       </View>
-
-      {/* Dealer-Specific Quick Actions */}
-      <QuickActionsStrip actions={quickActions} />
 
       {/* Retail Store & Inventory KPI Grid */}
       <Text style={styles.sectionHeading}>Store Performance & Inventory</Text>
@@ -228,11 +335,32 @@ export default function DealerDashboardScreen({
 const styles = StyleSheet.create({
   scrollArea: {
     flex: 1,
-    backgroundColor: colors.canvas,
+    backgroundColor: 'transparent',
   },
   content: {
     padding: spacing.md,
     paddingBottom: 110,
+  },
+  ntpSectionTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.headerText,
+    marginBottom: 10,
+  },
+  carouselWrap: {
+    marginHorizontal: -spacing.md,
+    marginBottom: 18,
+  },
+  carouselContent: {
+    paddingHorizontal: spacing.md,
+    gap: 12,
+  },
+  servicesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 12,
+    marginBottom: 18,
   },
   hero: {
     backgroundColor: '#064E3B',

@@ -15,9 +15,12 @@ import { NativeModules, Platform } from 'react-native';
 export const STORAGE_KEY_DEV_LAN_IP = '@painterp_dev_lan_ip';
 export const DEFAULT_DEV_PORT = 5000;
 export const API_PREFIX = '/api/v1';
+// Non-secret Firebase Web OAuth Client ID for Nature Tree Mall Google Sign-In
+export const GOOGLE_WEB_CLIENT_ID =
+  '1000379568099-1hlrrrpimpc1nfg6t9rf3ev14m9ivpeo.apps.googleusercontent.com';
 
 // Default fallback PC LAN IP if no dynamic IP is discovered (can be modified or configured in-app)
-export const DEFAULT_DEV_LAN_IP = '192.168.1.33';
+export const DEFAULT_DEV_LAN_IP = '192.168.1.8';
 
 let runtimeConfiguredLanIp = null;
 

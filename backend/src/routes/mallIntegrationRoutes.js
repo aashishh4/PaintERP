@@ -13,10 +13,23 @@ import {
   retryIntegrationEvent,
   getCompanyMallOrders,
   getCompanyMallOrderById,
+  getCompanyMallPartnersOverview,
   dispatchCompanyMallOrderAction,
   getDealerMallOrders,
   getDealerMallOrderById,
-  receiveDealerMallGoodsAction
+  receiveDealerMallGoodsAction,
+  getDistributorMallOrders,
+  getDistributorMallOrderById,
+  syncMyMallOrdersAction,
+  convertMallOrderToPurchaseAction,
+  syncCompanyMallOrdersAction,
+  acceptDistributorOrderAction,
+  rejectDistributorOrderAction,
+  checkOrderStockAction,
+  generateRoutedOrderInvoiceAction,
+  getOrderTimelineAction,
+  getCompanyNtpPartnerDirectoryAction,
+  syncCompanyNtpPartnerDirectoryAction
 } from '../controllers/mallIntegrationController.js';
 import {
   mallWebhookRateLimiter,
@@ -27,10 +40,11 @@ import { resolveSellerContext } from '../middleware/sellerContext.js';
 import {
   requireCompanyAdmin,
   requireDealer,
+  requireRole,
   requirePermission,
   requireAnyPermission
 } from '../middleware/rbacMiddleware.js';
-import { PERMISSIONS } from '../constants/roles.js';
+import { PERMISSIONS, USER_ROLES } from '../constants/roles.js';
 
 const router = Router();
 
@@ -73,6 +87,89 @@ router.post(
   requirePermission(PERMISSIONS.PURCHASE_MANAGE),
   requirePermission(PERMISSIONS.INVENTORY_MANAGE),
   receiveDealerMallGoodsAction
+);
+
+/**
+ * 2B. Distributor-Scoped Read-Only Mall Orders Routes
+ *     Strictly restricted to DISTRIBUTOR tenant (distributorSellerId === req.sellerId).
+ */
+router.get(
+  '/distributor/orders',
+  verifyAuth,
+  resolveSellerContext,
+  requireRole(USER_ROLES.DISTRIBUTOR),
+  requirePermission(PERMISSIONS.PURCHASE_VIEW),
+  getDistributorMallOrders
+);
+router.get(
+  '/distributor/orders/:id',
+  verifyAuth,
+  resolveSellerContext,
+  requireRole(USER_ROLES.DISTRIBUTOR),
+  requirePermission(PERMISSIONS.PURCHASE_VIEW),
+  getDistributorMallOrderById
+);
+
+/**
+ * 2C. Authenticated Dealer & Distributor Manual Sync + Convert Mall Order to Purchase/Stock
+ */
+router.post(
+  '/sync-my-orders',
+  verifyAuth,
+  resolveSellerContext,
+  requireRole(USER_ROLES.DEALER, USER_ROLES.DISTRIBUTOR),
+  syncMyMallOrdersAction
+);
+router.post(
+  '/orders/:id/convert-to-purchase',
+  verifyAuth,
+  resolveSellerContext,
+  requireRole(USER_ROLES.DEALER, USER_ROLES.DISTRIBUTOR),
+  requirePermission(PERMISSIONS.PURCHASE_MANAGE),
+  requirePermission(PERMISSIONS.INVENTORY_MANAGE),
+  convertMallOrderToPurchaseAction
+);
+
+// District Distributor routing actions (strictly scoped to DISTRIBUTOR tenant)
+router.post(
+  '/distributor/orders/:id/accept',
+  verifyAuth,
+  resolveSellerContext,
+  requireRole(USER_ROLES.DISTRIBUTOR),
+  requirePermission(PERMISSIONS.SALES_CREATE),
+  acceptDistributorOrderAction
+);
+router.post(
+  '/distributor/orders/:id/reject',
+  verifyAuth,
+  resolveSellerContext,
+  requireRole(USER_ROLES.DISTRIBUTOR),
+  requirePermission(PERMISSIONS.SALES_CREATE),
+  rejectDistributorOrderAction
+);
+
+// Shared tenant-scoped stock check, routed GST invoice generation & immutable timeline
+router.get(
+  '/orders/:id/stock-check',
+  verifyAuth,
+  resolveSellerContext,
+  requireAnyPermission(PERMISSIONS.INVENTORY_VIEW, PERMISSIONS.BILLING_VIEW),
+  checkOrderStockAction
+);
+router.post(
+  '/orders/:id/generate-invoice',
+  verifyAuth,
+  resolveSellerContext,
+  requirePermission(PERMISSIONS.BILLING_CREATE),
+  requirePermission(PERMISSIONS.INVENTORY_MANAGE),
+  generateRoutedOrderInvoiceAction
+);
+router.get(
+  '/orders/:id/timeline',
+  verifyAuth,
+  resolveSellerContext,
+  requireAnyPermission(PERMISSIONS.BILLING_VIEW, PERMISSIONS.SALES_VIEW, PERMISSIONS.PURCHASE_VIEW),
+  getOrderTimelineAction
 );
 
 /**
@@ -153,6 +250,15 @@ router.get(
   getCompanyMallOrders
 );
 router.get(
+  '/company/partners',
+  requireAnyPermission(
+    PERMISSIONS.INTEGRATIONS_VIEW,
+    PERMISSIONS.SALES_VIEW,
+    PERMISSIONS.BILLING_VIEW
+  ),
+  getCompanyMallPartnersOverview
+);
+router.get(
   '/company/orders/:id',
   requireAnyPermission(
     PERMISSIONS.INTEGRATIONS_VIEW,
@@ -166,6 +272,22 @@ router.post(
   requirePermission(PERMISSIONS.BILLING_CREATE),
   requirePermission(PERMISSIONS.INVENTORY_MANAGE),
   dispatchCompanyMallOrderAction
+);
+router.post(
+  '/company/sync-orders',
+  syncCompanyMallOrdersAction
+);
+
+router.get(
+  '/company/ntp-partners',
+  requirePermission(PERMISSIONS.INTEGRATIONS_VIEW),
+  getCompanyNtpPartnerDirectoryAction
+);
+
+router.post(
+  '/company/ntp-partners/sync',
+  requirePermission(PERMISSIONS.INTEGRATIONS_MANAGE),
+  syncCompanyNtpPartnerDirectoryAction
 );
 
 export default router;

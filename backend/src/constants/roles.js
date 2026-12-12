@@ -126,7 +126,13 @@ export const PERMISSIONS = {
   AUDIT_EXPORT: 'audit:export',
 
   INTEGRATIONS_VIEW: 'integrations:view',
-  INTEGRATIONS_MANAGE: 'integrations:manage'
+  INTEGRATIONS_MANAGE: 'integrations:manage',
+
+  GST_VIEW: 'gst:view',
+  GST_PREPARE: 'gst:prepare',
+  GST_EXPORT: 'gst:export',
+  GST_FILE: 'gst:file',
+  GST_PAY: 'gst:pay'
 };
 
 export const ALL_PERMISSIONS = Object.values(PERMISSIONS);

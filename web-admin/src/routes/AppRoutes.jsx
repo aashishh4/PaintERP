@@ -26,6 +26,8 @@ import VouchersPage from '../pages/accounting/VouchersPage';
 import FinancialReportsPage from '../pages/accounting/FinancialReportsPage';
 import QuotationsPage from '../pages/sales/QuotationsPage';
 import SalesOrdersPage from '../pages/sales/SalesOrdersPage';
+import MallOrdersPage from '../pages/sales/MallOrdersPage';
+import NtpPartnersPage from '../pages/sales/NtpPartnersPage';
 import SalesReturnsPage from '../pages/sales/SalesReturnsPage';
 import GodownsPage from '../pages/inventory/GodownsPage';
 import StockTransferPage from '../pages/inventory/StockTransferPage';
@@ -35,13 +37,6 @@ import GstCompliancePage from '../pages/gst/GstCompliancePage';
 import BankAccountsPage from '../pages/banking/BankAccountsPage';
 import BankReconciliationPage from '../pages/banking/BankReconciliationPage';
 import ChequesPage from '../pages/banking/ChequesPage';
-import BomPage from '../pages/manufacturing/BomPage';
-import ProductionOrdersPage from '../pages/manufacturing/ProductionOrdersPage';
-import TintingCalculatorPage from '../pages/manufacturing/TintingCalculatorPage';
-import CrmLeadsPage from '../pages/crm/CrmLeadsPage';
-import EmployeesPage from '../pages/hr/EmployeesPage';
-import AttendancePage from '../pages/hr/AttendancePage';
-import PayrollPage from '../pages/hr/PayrollPage';
 import SystemMonitoringPage from '../pages/monitoring/SystemMonitoringPage';
 import DistributorAccountsOverviewPage from '../pages/distributorAccounts/DistributorAccountsOverviewPage';
 import DistributorAccountDetailPage from '../pages/distributorAccounts/DistributorAccountDetailPage';
@@ -158,6 +153,8 @@ export default function AppRoutes() {
         <Route path="billing" element={<BillingPosPage />} />
         <Route path="quotations" element={<QuotationsPage />} />
         <Route path="sales-orders" element={<SalesOrdersPage />} />
+        <Route path="mall-orders" element={<MallOrdersPage />} />
+        <Route path="ntp-partners" element={<NtpPartnersPage />} />
         <Route path="invoices" element={<InvoicesHistoryPage />} />
         <Route path="sales-returns" element={<SalesReturnsPage />} />
         <Route path="payments" element={<PaymentsPage />} />
@@ -172,13 +169,6 @@ export default function AppRoutes() {
         <Route path="financial-reports" element={<FinancialReportsPage />} />
         <Route path="reports" element={<ReportsPage />} />
         <Route path="gst-compliance" element={<GstCompliancePage />} />
-        <Route path="manufacturing/bom" element={<BomPage />} />
-        <Route path="manufacturing/orders" element={<ProductionOrdersPage />} />
-        <Route path="manufacturing/tinting" element={<TintingCalculatorPage />} />
-        <Route path="crm/leads" element={<CrmLeadsPage />} />
-        <Route path="hr/employees" element={<EmployeesPage />} />
-        <Route path="hr/attendance" element={<AttendancePage />} />
-        <Route path="hr/payroll" element={<PayrollPage />} />
       </Route>
 
       {/* Catch-all redirect */}

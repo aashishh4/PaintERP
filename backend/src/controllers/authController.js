@@ -14,6 +14,10 @@ import {
 } from '../constants/roles.js';
 import { sendPasswordResetEmail } from '../utils/emailService.js';
 import { logAuditEvent } from '../utils/auditLogger.js';
+import {
+  attemptMallAutoLinkLogin,
+  attemptMallGoogleAutoLinkLogin
+} from '../services/mallSsoService.js';
 
 /**
  * Onboard a new business seller (Manufacturer, Distributor, or Dealer)
@@ -194,7 +198,10 @@ export const login = async (req, res, next) => {
       };
     }
 
-    const user = await User.findOne(userQuery).select('+passwordHash');
+    let user = await User.findOne(userQuery).select('+passwordHash');
+    let mallLinked = false;
+    let syncedOrdersCount = 0;
+
     if (!user) {
       const pendingReq = await RegistrationRequest.findOne(reqQuery).sort({ createdAt: -1 });
       if (pendingReq) {
@@ -217,7 +224,15 @@ export const login = async (req, res, next) => {
           throw ApiError.forbidden('Your registration account is deactivated. Please contact your administrator.');
         }
       }
-      throw ApiError.unauthorized('Invalid email or password');
+
+      // Attempt Mall Ordering App SSO & automatic account linking (Dealers & Distributors only)
+      const ssoResult = await attemptMallAutoLinkLogin(rawIdentifier, password, req.ip);
+      if (!ssoResult?.user) {
+        throw ApiError.unauthorized('Invalid email or password');
+      }
+      user = ssoResult.user;
+      mallLinked = true;
+      syncedOrdersCount = ssoResult.syncedOrdersCount || 0;
     }
 
     // Check account blocked / deactivated status
@@ -253,10 +268,21 @@ export const login = async (req, res, next) => {
       }
     }
 
-    // Compare Password
-    const isMatch = await user.comparePassword(password);
-    if (!isMatch) {
-      throw ApiError.unauthorized('Invalid email or password');
+    // Verify credentials:
+    // - FIREBASE_MALL users always authenticate via Firebase Auth (never local passwordHash)
+    // - LOCAL users (SUPER_ADMIN, MANUFACTURER, STAFF, local DEALER/DISTRIBUTOR) use local bcrypt
+    if (user.authProvider === 'FIREBASE_MALL' || user.firebaseUid) {
+      const ssoResult = await attemptMallAutoLinkLogin(user.email, password, req.ip);
+      if (!ssoResult?.user || ssoResult.verifiedUid !== user.firebaseUid) {
+        throw ApiError.unauthorized('Invalid email or password');
+      }
+      mallLinked = true;
+      syncedOrdersCount = ssoResult.syncedOrdersCount || 0;
+    } else {
+      const isMatch = await user.comparePassword(password);
+      if (!isMatch) {
+        throw ApiError.unauthorized('Invalid email or password');
+      }
     }
 
     // Verify temporary password expiry
@@ -285,82 +311,116 @@ export const login = async (req, res, next) => {
       }
     }
 
-    // Role-based Client Access Enforcement
-    const clientType = req.body?.clientType;
-    const isCompanyUser =
-      COMPANY_ADMIN_ROLES.includes(user.role) ||
-      (COMPANY_STAFF_ROLES.includes(user.role) && (!seller || seller?.sellerType === SELLER_TYPES.MANUFACTURER));
+    return await finalizeLoginSession(res, user, seller, req.body?.clientType);
+  } catch (error) {
+    next(error);
+  }
+};
 
-    if (clientType === 'web-admin') {
-      if (!isCompanyUser) {
-        throw ApiError.forbidden(
-          'Access denied. The Web Admin Panel is restricted exclusively to Nature Tree Paints Company Administrators and Staff. Distributors and Dealers must log in using the PaintERP Mobile App.'
-        );
-      }
-    } else if (clientType === 'mobile') {
-      const isMobileUser =
-        user.role === USER_ROLES.DISTRIBUTOR ||
-        user.role === USER_ROLES.DEALER ||
-        (user.role === USER_ROLES.STAFF &&
-          (seller?.sellerType === SELLER_TYPES.DISTRIBUTOR || seller?.sellerType === SELLER_TYPES.DEALER));
+async function finalizeLoginSession(res, user, seller, clientType) {
+  const isCompanyUser =
+    COMPANY_ADMIN_ROLES.includes(user.role) ||
+    (COMPANY_STAFF_ROLES.includes(user.role) && (!seller || seller?.sellerType === SELLER_TYPES.MANUFACTURER));
 
-      if (!isMobileUser) {
-        throw ApiError.forbidden(
-          'PaintERP Mobile is only for approved distributors and dealers. Company administrators should use the Web Admin Panel.'
-        );
+  const isMobileUser =
+    user.role === USER_ROLES.DISTRIBUTOR ||
+    user.role === USER_ROLES.DEALER ||
+    (user.role === USER_ROLES.STAFF &&
+      (seller?.sellerType === SELLER_TYPES.DISTRIBUTOR || seller?.sellerType === SELLER_TYPES.DEALER));
+
+  if (clientType === 'web-admin') {
+    if (!isCompanyUser) {
+      throw ApiError.forbidden(
+        'Access denied. The Web Admin Panel is restricted exclusively to Nature Tree Paints Company Administrators and Staff. Distributors and Dealers must log in using the PaintERP Mobile App.'
+      );
+    }
+  } else if (clientType === 'mobile') {
+    if (!isMobileUser) {
+      throw ApiError.forbidden(
+        'PaintERP Mobile is only for approved distributors and dealers. Company administrators should use the Web Admin Panel.'
+      );
+    }
+  }
+
+  user.lastLogin = new Date();
+  await user.save();
+
+  const token = user.generateAuthToken();
+
+  return ApiResponse.success(
+    res,
+    {
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        department: user.department || '',
+        designation: user.designation || '',
+        sellerId: user.sellerId,
+        permissions: user.permissions,
+        status: user.status,
+        mustChangePassword: user.mustChangePassword ?? false,
+        isTemporaryPassword: user.isTemporaryPassword ?? false,
+      },
+      seller: seller
+        ? {
+            id: seller._id,
+            businessName: seller.businessName,
+            tradeName: seller.tradeName,
+            sellerType: seller.sellerType,
+            gstin: seller.gstin,
+            stateCode: seller.stateCode,
+            stateName: seller.stateName,
+            address: seller.address,
+            invoiceSettings: seller.invoiceSettings,
+          }
+        : null,
+      token,
+      clientAllowed: {
+        webAdmin: isCompanyUser,
+        mobileApp: isMobileUser,
+      },
+      requiresPasswordChange: user.mustChangePassword ?? false,
+    },
+    'Login successful'
+  );
+}
+
+/**
+ * Passwordless Google SSO login for existing Nature Tree Mall Dealers & Distributors.
+ * POST /api/v1/auth/google-mall
+ */
+export const loginWithGoogleMall = async (req, res, next) => {
+  try {
+    const googleIdToken = String(req.body?.googleIdToken || req.body?.idToken || '').trim();
+    if (!googleIdToken) {
+      throw ApiError.badRequest('Google ID token is required');
+    }
+
+    const ssoResult = await attemptMallGoogleAutoLinkLogin(googleIdToken, req.ip);
+    if (!ssoResult?.user) {
+      throw ApiError.unauthorized('Unable to authenticate Google account with Nature Tree Mall');
+    }
+
+    const user = ssoResult.user;
+    if (user.status === 'BLOCKED') {
+      throw ApiError.forbidden('Your account has been blocked. Please contact your administrator.');
+    }
+    if (!user.isActive || user.status === 'DEACTIVATED') {
+      throw ApiError.forbidden('Your account is deactivated. Please contact your administrator.');
+    }
+
+    let seller = null;
+    if (user.sellerId) {
+      seller = await Seller.findById(user.sellerId);
+      if (!seller || seller.status !== 'ACTIVE') {
+        throw ApiError.forbidden('Associated seller business organization is inactive or suspended');
       }
     }
 
-    user.lastLogin = new Date();
-    await user.save();
-
-    const token = user.generateAuthToken();
-
-    const isMobileUser =
-      user.role === USER_ROLES.DISTRIBUTOR ||
-      user.role === USER_ROLES.DEALER ||
-      (user.role === USER_ROLES.STAFF &&
-        (seller?.sellerType === SELLER_TYPES.DISTRIBUTOR || seller?.sellerType === SELLER_TYPES.DEALER));
-
-    return ApiResponse.success(
-      res,
-      {
-        user: {
-          id: user._id,
-          name: user.name,
-          email: user.email,
-          phone: user.phone,
-          role: user.role,
-          department: user.department || '',
-          designation: user.designation || '',
-          sellerId: user.sellerId,
-          permissions: user.permissions,
-          status: user.status,
-          mustChangePassword: user.mustChangePassword ?? false,
-          isTemporaryPassword: user.isTemporaryPassword ?? false,
-        },
-        seller: seller
-          ? {
-              id: seller._id,
-              businessName: seller.businessName,
-              tradeName: seller.tradeName,
-              sellerType: seller.sellerType,
-              gstin: seller.gstin,
-              stateCode: seller.stateCode,
-              stateName: seller.stateName,
-              address: seller.address,
-              invoiceSettings: seller.invoiceSettings,
-            }
-          : null,
-        token,
-        clientAllowed: {
-          webAdmin: isCompanyUser,
-          mobileApp: isMobileUser,
-        },
-        requiresPasswordChange: user.mustChangePassword ?? false,
-      },
-      'Login successful'
-    );
+    return await finalizeLoginSession(res, user, seller, req.body?.clientType || 'mobile');
   } catch (error) {
     next(error);
   }

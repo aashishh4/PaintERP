@@ -1,5 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { ArrowLeft } from 'lucide-react-native';
 import { useAppInsets } from '../utils/useAppInsets';
 import { colors, spacing } from '../theme';
@@ -27,6 +28,18 @@ export default function AppHeader({
         styles.container,
         { paddingTop: top + 8, backgroundColor },
       ]}>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Svg width="100%" height="100%" preserveAspectRatio="none">
+          <Defs>
+            <LinearGradient id="ntpAppHeaderGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <Stop offset="0%" stopColor="#F8F4ED" />
+              <Stop offset="60%" stopColor="#EFF7F2" />
+              <Stop offset="100%" stopColor="#DDF2E8" />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="100%" fill="url(#ntpAppHeaderGrad)" />
+        </Svg>
+      </View>
       <View style={styles.row}>
         <View style={styles.leftSlot}>
           {showBack && typeof onBack === 'function' ? (
@@ -91,9 +104,9 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 12,
-    backgroundColor: '#F1F5F9',
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: '#E5DDD2',
     alignItems: 'center',
     justifyContent: 'center',
   },

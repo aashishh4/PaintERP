@@ -1,6 +1,12 @@
 import mongoose from 'mongoose';
 import { Seller } from '../models/Seller.js';
+import { User } from '../models/User.js';
+import { Invoice } from '../models/Invoice.js';
 import { Product } from '../models/Product.js';
+import { Party } from '../models/Party.js';
+import { Purchase } from '../models/Purchase.js';
+import { InventoryBatch } from '../models/InventoryBatch.js';
+import { StockMovement } from '../models/StockMovement.js';
 import { BankAccount } from '../models/BankAccount.js';
 import {
   ExternalSellerMapping,
@@ -12,7 +18,20 @@ import {
   MALL_EVENT_TYPES
 } from '../models/IntegrationEventLog.js';
 import { ExternalOrder } from '../models/ExternalOrder.js';
+import { ExternalOrderAuditLog } from '../models/ExternalOrderAuditLog.js';
 import { SELLER_TYPES } from '../constants/roles.js';
+import { fetchReadOnlyCompanyMallOrders } from '../services/firebaseAdminService.js';
+import {
+  queryNtpPartnerDirectory,
+  syncNtpPartnerDirectory
+} from '../services/ntpPartnerDirectoryService.js';
+import {
+  acceptDistributorDealerOrder,
+  checkOrderStockAvailability,
+  generateGstInvoiceForRoutedOrder,
+  rejectDistributorDealerOrder,
+  syncNormalizedOrdersToExternalOrders
+} from '../services/mallOrderRoutingService.js';
 import { ensureMallPaymentClearingLedgers } from '../services/chartOfAccountsService.js';
 import {
   processOrderAcceptedEvent,
@@ -26,6 +45,10 @@ import {
 import { ApiError } from '../utils/apiError.js';
 import { ApiResponse } from '../utils/apiResponse.js';
 import { logAuditEvent } from '../utils/auditLogger.js';
+import {
+  syncAssignedDealersForDistributor,
+  syncMallOrderHistoryForSeller
+} from '../services/mallSsoService.js';
 
 /**
  * Helper: Resolve active Company (MANUFACTURER) sellerId for audit logging & config endpoints.
@@ -1534,10 +1557,50 @@ export const getCompanyMallOrders = async (req, res, next) => {
       throw ApiError.notFound('Active Manufacturer Company seller organization not found.');
     }
 
-    const { status, externalOrderId, limit = 50 } = req.query;
+    const {
+      status,
+      routingStatus,
+      channel,
+      district,
+      billingResponsibility,
+      distributorEmail,
+      dealer,
+      from,
+      to,
+      externalOrderId,
+      limit = 100
+    } = req.query;
     const query = { sourceSystem: 'MALL_APP', companySellerId };
     if (status && String(status).toUpperCase() !== 'ALL') {
       query.status = String(status).toUpperCase();
+    }
+    if (routingStatus && String(routingStatus).toUpperCase() !== 'ALL') {
+      query.routingStatus = String(routingStatus).toUpperCase();
+    }
+    if (channel && String(channel).toUpperCase() !== 'ALL') {
+      query.channel = String(channel).toUpperCase();
+    }
+    if (district && String(district).trim()) {
+      query.district = new RegExp(String(district).trim(), 'i');
+    }
+    if (billingResponsibility && String(billingResponsibility).toUpperCase() !== 'ALL') {
+      query.billingResponsibility = String(billingResponsibility).toUpperCase();
+    }
+    if (distributorEmail && String(distributorEmail).trim()) {
+      query.assignedDistributorEmail = String(distributorEmail).trim().toLowerCase();
+    }
+    if (dealer && String(dealer).trim()) {
+      const rx = new RegExp(String(dealer).trim(), 'i');
+      query.$or = [{ dealerName: rx }, { dealerEmail: rx }, { dealerMobile: rx }];
+    }
+    if (from || to) {
+      query.orderDate = {};
+      if (from) query.orderDate.$gte = new Date(from);
+      if (to) {
+        const end = new Date(to);
+        end.setHours(23, 59, 59, 999);
+        query.orderDate.$lte = end;
+      }
     }
     if (externalOrderId && String(externalOrderId).trim()) {
       query.externalOrderId = String(externalOrderId).trim();
@@ -1545,13 +1608,77 @@ export const getCompanyMallOrders = async (req, res, next) => {
 
     const orders = await ExternalOrder.find(query)
       .populate('dealerSellerId', 'businessName gstin stateCode stateName')
+      .populate('distributorSellerId', 'businessName gstin stateCode stateName')
       .populate('companyPartyId', 'name gstin phone')
+      .populate('invoiceId', 'invoiceNumber grandTotal paidAmount dueAmount paymentStatus')
       .populate('salesOrderId', 'orderNumber status grandTotal advancePaid')
-      .sort({ createdAt: -1 })
-      .limit(Math.min(200, Math.max(1, Number(limit) || 50)))
+      .sort({ orderDate: -1, createdAt: -1 })
+      .limit(Math.min(200, Math.max(1, Number(limit) || 100)))
       .lean();
 
     return ApiResponse.success(res, orders, 'Company Mall orders retrieved successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/integrations/mall/company/partners
+ * Company Admin visibility into all NTP Mall-linked Distributors & Dealers and their billing activity.
+ */
+export const getCompanyMallPartnersOverview = async (req, res, next) => {
+  try {
+    const companySellerId = await resolveManufacturerSellerId(req);
+    const mappings = await ExternalSellerMapping.find({
+      sourceSystem: 'MALL_APP',
+      externalEntityType: { $in: ['DEALER', 'DISTRIBUTOR'] },
+      status: 'ACTIVE'
+    })
+      .populate('sellerId', 'businessName tradeName sellerType gstin stateCode stateName contact status')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const partners = await Promise.all(
+      mappings
+        .filter((m) => m.sellerId)
+        .map(async (m) => {
+          const sid = m.sellerId._id;
+          const [user, invoicesCount, purchasesCount, batchesCount, externalOrdersCount] =
+            await Promise.all([
+              User.findOne({ sellerId: sid, firebaseUid: m.externalId })
+                .select('name email phone role status lastLogin authProvider')
+                .lean(),
+              Invoice.countDocuments({ sellerId: sid }),
+              Purchase.countDocuments({ sellerId: sid }),
+              InventoryBatch.countDocuments({ sellerId: sid }),
+              ExternalOrder.countDocuments({
+                sourceSystem: 'MALL_APP',
+                ...(companySellerId ? { companySellerId } : {}),
+                $or: [{ dealerSellerId: sid }, { distributorSellerId: sid }]
+              })
+            ]);
+
+          return {
+            mappingId: m._id,
+            firebaseUid: m.externalId,
+            role: m.externalEntityType,
+            seller: m.sellerId,
+            user,
+            stats: {
+              invoicesCount,
+              purchasesCount,
+              batchesCount,
+              externalOrdersCount
+            }
+          };
+        })
+    );
+
+    return ApiResponse.success(
+      res,
+      partners,
+      'Mall-linked Dealer & Distributor overview retrieved successfully'
+    );
   } catch (error) {
     next(error);
   }
@@ -1578,7 +1705,9 @@ export const getCompanyMallOrderById = async (req, res, next) => {
       ...idFilter
     })
       .populate('dealerSellerId', 'businessName gstin stateCode stateName')
+      .populate('distributorSellerId', 'businessName gstin stateCode stateName contact')
       .populate('companyPartyId', 'name gstin phone outstandingBalance')
+      .populate('invoiceId', 'invoiceNumber grandTotal paidAmount dueAmount paymentStatus invoiceDate')
       .populate('salesOrderId', 'orderNumber status grandTotal advancePaid')
       .populate('payment.clearingVoucherId', 'voucherNumber voucherType totalDebit totalCredit status')
       .lean();
@@ -1587,7 +1716,11 @@ export const getCompanyMallOrderById = async (req, res, next) => {
       throw ApiError.notFound('Company Mall order not found.');
     }
 
-    return ApiResponse.success(res, order, 'Company Mall order details retrieved successfully');
+    const timeline = await ExternalOrderAuditLog.find({ orderId: order._id })
+      .sort({ createdAt: 1 })
+      .lean();
+
+    return ApiResponse.success(res, { ...order, timeline }, 'Company Mall order details retrieved successfully');
   } catch (error) {
     next(error);
   }
@@ -1730,6 +1863,69 @@ export const getDealerMallOrderById = async (req, res, next) => {
 };
 
 /**
+ * GET /api/v1/integrations/mall/distributor/orders
+ * Strictly scoped to authenticated Distributor (distributorSellerId === req.sellerId).
+ */
+export const getDistributorMallOrders = async (req, res, next) => {
+  try {
+    const { status, externalOrderId, limit = 50 } = req.query;
+    const query = { sourceSystem: 'MALL_APP', distributorSellerId: req.sellerId };
+    if (status && String(status).toUpperCase() !== 'ALL') {
+      query.status = String(status).toUpperCase();
+    }
+    if (externalOrderId && String(externalOrderId).trim()) {
+      query.externalOrderId = String(externalOrderId).trim();
+    }
+
+    const orders = await ExternalOrder.find(query)
+      .populate('companySellerId', 'businessName gstin stateCode stateName')
+      .sort({ createdAt: -1 })
+      .limit(Math.min(200, Math.max(1, Number(limit) || 50)))
+      .lean();
+
+    return ApiResponse.success(
+      res,
+      orders.map(sanitizeOrderForDealer),
+      'Distributor Mall orders retrieved successfully'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/integrations/mall/distributor/orders/:id
+ */
+export const getDistributorMallOrderById = async (req, res, next) => {
+  try {
+    const param = String(req.params.id || '').trim();
+    const idFilter = mongoose.Types.ObjectId.isValid(param)
+      ? { $or: [{ _id: param }, { externalOrderId: param }] }
+      : { externalOrderId: param };
+
+    const order = await ExternalOrder.findOne({
+      sourceSystem: 'MALL_APP',
+      distributorSellerId: req.sellerId,
+      ...idFilter
+    })
+      .populate('companySellerId', 'businessName gstin stateCode stateName')
+      .lean();
+
+    if (!order) {
+      throw ApiError.notFound('Distributor Mall order not found.');
+    }
+
+    return ApiResponse.success(
+      res,
+      sanitizeOrderForDealer(order),
+      'Distributor Mall order details retrieved successfully'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * POST /api/v1/integrations/mall/company/orders/:id/dispatch
  * Authenticated Company Admin / Operations ERP action:
  * Allocates Company batches -> atomically deducts Company stock (SALE_OUT) ->
@@ -1823,6 +2019,504 @@ export const receiveDealerMallGoodsAction = async (req, res, next) => {
         voucher: result.voucher
       },
       result.message
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/mall/sync-my-orders
+ * Triggers a read-only Firestore pull of historical/new NTP orders for the logged-in Dealer/Distributor.
+ */
+export const syncMyMallOrdersAction = async (req, res, next) => {
+  try {
+    if (!['DEALER', 'DISTRIBUTOR'].includes(req.user?.role)) {
+      throw ApiError.forbidden('Only Dealer and Distributor accounts can sync Mall orders.');
+    }
+    if (!req.user?.firebaseUid) {
+      return ApiResponse.success(
+        res,
+        { syncedOrdersCount: 0 },
+        'This account is not linked to Nature Tree Mall Firebase.'
+      );
+    }
+
+    const companySeller = await Seller.findOne({
+      sellerType: SELLER_TYPES.MANUFACTURER,
+      status: 'ACTIVE'
+    })
+      .select('_id')
+      .lean();
+
+    if (!companySeller) {
+      return ApiResponse.success(res, { syncedOrdersCount: 0 }, 'No active company seller found.');
+    }
+
+    const syncedOrdersCount = await syncMallOrderHistoryForSeller({
+      firebaseUid: req.user.firebaseUid,
+      email: req.user.email,
+      companySellerId: companySeller._id,
+      partnerSellerId: req.sellerId,
+      role: req.user.role
+    });
+
+    if (req.user.role === 'DISTRIBUTOR') {
+      await syncAssignedDealersForDistributor({
+        distributorSellerId: req.sellerId,
+        distributorEmail: req.user.email
+      });
+    }
+
+    return ApiResponse.success(
+      res,
+      { syncedOrdersCount },
+      `Synced ${syncedOrdersCount} Mall order(s) from Nature Tree Mall.`
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/mall/orders/:id/convert-to-purchase
+ * Converts a staged NTP Mall Order into a PaintERP Purchase Entry + InventoryBatch stock + StockMovement
+ * for either a DEALER or DISTRIBUTOR tenant (idempotent).
+ */
+export const convertMallOrderToPurchaseAction = async (req, res, next) => {
+  try {
+    const role = req.user?.role;
+    if (!['DEALER', 'DISTRIBUTOR'].includes(role)) {
+      throw ApiError.forbidden('Only Dealer and Distributor accounts can convert Mall orders.');
+    }
+
+    const param = String(req.params.id || '').trim();
+    const idFilter = mongoose.Types.ObjectId.isValid(param)
+      ? { $or: [{ _id: param }, { externalOrderId: param }] }
+      : { externalOrderId: param };
+
+    const ownerFilter =
+      role === 'DISTRIBUTOR'
+        ? { distributorSellerId: req.sellerId }
+        : { dealerSellerId: req.sellerId };
+
+    const externalOrder = await ExternalOrder.findOne({
+      sourceSystem: 'MALL_APP',
+      ...ownerFilter,
+      ...idFilter
+    });
+
+    if (!externalOrder) {
+      throw ApiError.notFound('Mall order not found for your account.');
+    }
+
+    if (['CANCELLED', 'REFUNDED'].includes(externalOrder.status)) {
+      throw ApiError.conflict(`Cannot receive order with status "${externalOrder.status}".`);
+    }
+
+    if (
+      externalOrder.grn?.dealerPurchaseId ||
+      ['DELIVERED', 'SETTLED'].includes(externalOrder.status)
+    ) {
+      throw ApiError.conflict(
+        `Order ${externalOrder.externalOrderNumber || externalOrder.externalOrderId} has already been received into stock & purchase.`
+      );
+    }
+
+    // If this is a live webhook-dispatched Dealer order with a Company Tax Invoice, use the full GRN pipeline
+    if (
+      role === 'DEALER' &&
+      externalOrder.status === 'DISPATCHED' &&
+      externalOrder.dispatch?.companyInvoiceId
+    ) {
+      const result = await receiveDealerMallGoods({
+        externalOrder,
+        dealerSeller: req.seller,
+        user: req.user,
+        ipAddress: req.ip,
+        grnPayload: req.body || {}
+      });
+      return ApiResponse.created(
+        res,
+        {
+          externalOrder: result.externalOrder,
+          purchase: result.purchase
+        },
+        result.message
+      );
+    }
+
+    // Resolve or create Company Supplier Party under this partner's sellerId
+    let supplierParty = await Party.findOne({
+      sellerId: req.sellerId,
+      partyType: 'SUPPLIER',
+      name: /nature tree/i
+    });
+
+    if (!supplierParty) {
+      const companySeller = await Seller.findById(externalOrder.companySellerId)
+        .select('businessName gstin stateCode stateName contact')
+        .lean();
+
+      supplierParty = await Party.create({
+        sellerId: req.sellerId,
+        name: companySeller?.businessName || 'NATURE TREE PAINTS PVT. LTD.',
+        partyType: 'SUPPLIER',
+        gstin: companySeller?.gstin || undefined,
+        stateCode: companySeller?.stateCode || req.seller?.stateCode || '23',
+        stateName: companySeller?.stateName || req.seller?.stateName || 'Madhya Pradesh',
+        phone: companySeller?.contact?.phone || '9999999999',
+        email: companySeller?.contact?.email || 'orders@naturetreepaints.com',
+        status: 'ACTIVE'
+      });
+    }
+
+    const purchaseItems = [];
+    let subTotal = 0;
+    let cgstTotal = 0;
+    let sgstTotal = 0;
+    let igstTotal = 0;
+
+    for (let i = 0; i < (externalOrder.items || []).length; i += 1) {
+      const item = externalOrder.items[i];
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
+      const gstRate = Number(item.gstRate ?? 18);
+      const taxableAmount = Number((qty * unitPrice).toFixed(2));
+      const gstAmt = Number(((taxableAmount * gstRate) / 100).toFixed(2));
+      const cgstAmount = Number((gstAmt / 2).toFixed(2));
+      const sgstAmount = Number((gstAmt - cgstAmount).toFixed(2));
+      const totalAmount = Number((taxableAmount + gstAmt).toFixed(2));
+
+      let product = await Product.findOne({
+        sellerId: req.sellerId,
+        $or: [
+          ...(item.skuCode ? [{ skuCode: item.skuCode }] : []),
+          { name: item.productName }
+        ]
+      });
+
+      if (!product) {
+        product = await Product.create({
+          sellerId: req.sellerId,
+          name: item.productName,
+          brand: 'Nature Tree Paints',
+          category: 'INTERIOR_EMULSION',
+          finish: 'MATT',
+          hsnCode: item.hsnCode || '3209',
+          gstRate,
+          packSizes: [
+            {
+              size: item.packSize || 'Standard',
+              unit: 'L',
+              mrp: Math.round(unitPrice * 1.15),
+              distributorPrice: unitPrice,
+              dealerPrice: unitPrice,
+              retailPrice: Math.round(unitPrice * 1.1)
+            }
+          ],
+          shades: item.shadeCode
+            ? [{ code: item.shadeCode, name: item.shadeName || item.shadeCode, hex: '#FFFFFF' }]
+            : []
+        });
+      }
+
+      const batchNumber = `NTP-${String(externalOrder.externalOrderNumber || externalOrder.externalOrderId)
+        .replace(/[^A-Z0-9]/gi, '')
+        .slice(-8)
+        .toUpperCase()}-${i + 1}`;
+
+      const batch = await InventoryBatch.create({
+        sellerId: req.sellerId,
+        productId: product._id,
+        packSize: item.packSize || 'Standard',
+        shadeCode: item.shadeCode || '',
+        shadeName: item.shadeName || '',
+        batchNumber,
+        quantity: qty,
+        availableQuantity: qty,
+        unitCost: unitPrice,
+        costPrice: unitPrice,
+        status: 'ACTIVE'
+      });
+
+      await StockMovement.create({
+        sellerId: req.sellerId,
+        productId: product._id,
+        batchId: batch._id,
+        batchNumber,
+        packSize: item.packSize || 'Standard',
+        shadeCode: item.shadeCode || '',
+        shadeName: item.shadeName || '',
+        movementType: 'PURCHASE_IN',
+        quantity: qty,
+        availableQuantityBefore: 0,
+        availableQuantityAfter: qty,
+        referenceType: 'PURCHASE',
+        referenceId: externalOrder._id,
+        referenceNumber: externalOrder.externalOrderNumber || externalOrder.externalOrderId,
+        notes: 'Stock received from Nature Tree Partner Order',
+        createdBy: req.user._id
+      });
+
+      purchaseItems.push({
+        productId: product._id,
+        productName: product.name,
+        packSize: item.packSize || 'Standard',
+        shadeCode: item.shadeCode || '',
+        shadeName: item.shadeName || '',
+        batchNumber,
+        quantity: qty,
+        unitPrice,
+        taxableAmount,
+        gstRate,
+        cgstAmount,
+        sgstAmount,
+        igstAmount: 0,
+        totalAmount
+      });
+
+      subTotal += taxableAmount;
+      cgstTotal += cgstAmount;
+      sgstTotal += sgstAmount;
+    }
+
+    const orderGrand = Number(externalOrder.totals?.grandTotal || 0);
+    const computedGrand = Number((subTotal + cgstTotal + sgstTotal + igstTotal).toFixed(2));
+    const grandTotal = orderGrand > 0 ? orderGrand : computedGrand;
+    const isCaptured = externalOrder.payment?.paymentStatus === 'CAPTURED';
+    const paidAmount = isCaptured ? grandTotal : 0;
+    const dueAmount = Math.max(0, Number((grandTotal - paidAmount).toFixed(2)));
+
+    const purchaseNumber = `PUR-MALL-${Date.now().toString().slice(-6)}`;
+    const purchase = await Purchase.create({
+      sellerId: req.sellerId,
+      supplierId: supplierParty._id,
+      supplierName: supplierParty.name,
+      purchaseNumber,
+      supplierInvoiceNumber: externalOrder.externalOrderNumber || externalOrder.externalOrderId,
+      purchaseDate: externalOrder.orderDate || new Date(),
+      items: purchaseItems,
+      subTotal: Number(externalOrder.totals?.taxableTotal || subTotal),
+      taxTotal: Number((cgstTotal + sgstTotal + igstTotal).toFixed(2)),
+      grandTotal,
+      paidAmount,
+      dueAmount,
+      paymentMode: isCaptured ? 'UPI' : 'CREDIT',
+      paymentStatus: isCaptured ? 'PAID' : 'UNPAID'
+    });
+
+    if (dueAmount > 0) {
+      await Party.updateOne(
+        { _id: supplierParty._id, sellerId: req.sellerId },
+        { $inc: { outstandingBalance: dueAmount } }
+      );
+    }
+
+    externalOrder.grn = {
+      ...(externalOrder.grn || {}),
+      dealerPurchaseId: purchase._id,
+      dealerPurchaseNumber: purchase.purchaseNumber,
+      receivedAt: new Date(),
+      receivedBy: req.user._id
+    };
+    externalOrder.status = 'DELIVERED';
+    await externalOrder.save();
+
+    await logAuditEvent({
+      sellerId: req.sellerId,
+      userId: req.user._id,
+      userName: req.user.name,
+      userRole: req.user.role,
+      action: 'CREATE',
+      module: 'PURCHASE',
+      entityType: 'Purchase',
+      entityId: purchase._id.toString(),
+      description: `Converted NTP Mall Order ${externalOrder.externalOrderNumber} into Purchase ${purchase.purchaseNumber} & Stock-In.`,
+      ipAddress: req.ip
+    });
+
+    return ApiResponse.created(
+      res,
+      { externalOrder, purchase },
+      `Mall Order ${externalOrder.externalOrderNumber} received into Inventory & Purchase ${purchase.purchaseNumber}.`
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/integrations/mall/company/sync-orders
+ * Company Admin manual read-only sync from NTP Firestore (`orders` + `companyPurchaseOrders`).
+ */
+export const syncCompanyMallOrdersAction = async (req, res, next) => {
+  try {
+    const companySellerId = await resolveManufacturerSellerId(req);
+    if (!companySellerId) {
+      throw ApiError.notFound('Active Manufacturer Company seller organization not found.');
+    }
+    const limit = Math.min(200, Math.max(1, Number(req.body?.limit || 50)));
+    const orders = await fetchReadOnlyCompanyMallOrders({ limit });
+    const { syncedCount } = await syncNormalizedOrdersToExternalOrders({
+      orders,
+      companySellerId,
+      user: req.user
+    });
+    return ApiResponse.success(
+      res,
+      { syncedOrdersCount: syncedCount, fetchedCount: orders.length },
+      `Synced ${syncedCount} NTP order(s) via read-only Firestore pull.`
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/integrations/mall/distributor/orders/:id/accept
+ */
+export const acceptDistributorOrderAction = async (req, res, next) => {
+  try {
+    const order = await acceptDistributorDealerOrder({
+      orderId: req.params.id,
+      distributorSellerId: req.sellerId,
+      user: req.user
+    });
+    return ApiResponse.success(res, order, 'Order accepted by District Distributor.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/integrations/mall/distributor/orders/:id/reject
+ */
+export const rejectDistributorOrderAction = async (req, res, next) => {
+  try {
+    const { reason, unableToFulfil = false } = req.body || {};
+    const order = await rejectDistributorDealerOrder({
+      orderId: req.params.id,
+      distributorSellerId: req.sellerId,
+      user: req.user,
+      reason,
+      unableToFulfil: Boolean(unableToFulfil)
+    });
+    return ApiResponse.success(
+      res,
+      order,
+      'Order marked unable to fulfil / rejected and routed to Company Fallback.'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/integrations/mall/orders/:id/stock-check
+ */
+export const checkOrderStockAction = async (req, res, next) => {
+  try {
+    const result = await checkOrderStockAvailability({
+      orderId: req.params.id,
+      sellerId: req.sellerId
+    });
+    return ApiResponse.success(res, result, 'Stock availability checked.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/integrations/mall/orders/:id/generate-invoice
+ * Generates GST Invoice under the verified billing owner (Distributor OR Company).
+ */
+export const generateRoutedOrderInvoiceAction = async (req, res, next) => {
+  try {
+    const result = await generateGstInvoiceForRoutedOrder({
+      orderId: req.params.id,
+      actorSeller: req.seller,
+      user: req.user,
+      ipAddress: req.ip
+    });
+    return ApiResponse.created(
+      res,
+      result,
+      `GST Invoice ${result.invoice.invoiceNumber} generated under ${req.seller.businessName}.`
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/integrations/mall/orders/:id/timeline
+ */
+export const getOrderTimelineAction = async (req, res, next) => {
+  try {
+    const order = await ExternalOrder.findOne({
+      _id: req.params.id,
+      sourceSystem: 'MALL_APP',
+      $or: [
+        { companySellerId: req.sellerId },
+        { distributorSellerId: req.sellerId },
+        { dealerSellerId: req.sellerId }
+      ]
+    })
+      .select('_id')
+      .lean();
+
+    if (!order) {
+      throw ApiError.notFound('Order not found for your account.');
+    }
+
+    const timeline = await ExternalOrderAuditLog.find({ orderId: order._id })
+      .sort({ createdAt: 1 })
+      .lean();
+    return ApiResponse.success(res, timeline, 'Order timeline fetched.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/integrations/mall/company/ntp-partners
+ * Company Admin only: query the read-only NTP Dealer & Distributor Master Directory.
+ */
+export const getCompanyNtpPartnerDirectoryAction = async (req, res, next) => {
+  try {
+    const result = await queryNtpPartnerDirectory({
+      tab: req.query.tab,
+      district: req.query.district,
+      state: req.query.state,
+      role: req.query.role,
+      approvalStatus: req.query.approvalStatus,
+      loginStatus: req.query.loginStatus,
+      search: req.query.search,
+      page: req.query.page,
+      limit: req.query.limit
+    });
+
+    return ApiResponse.success(res, result, 'NTP Partner Directory fetched.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/integrations/mall/company/ntp-partners/sync
+ * Company Admin only: trigger manual read-only sync from NTP Firebase Auth + Firestore.
+ */
+export const syncCompanyNtpPartnerDirectoryAction = async (req, res, next) => {
+  try {
+    const summary = await syncNtpPartnerDirectory({
+      pageSize: req.body?.pageSize || 500
+    });
+
+    return ApiResponse.success(
+      res,
+      summary,
+      `Synced ${summary.totalFetched} NTP partner records (${summary.createdCount} new, ${summary.updatedCount} updated).`
     );
   } catch (error) {
     next(error);

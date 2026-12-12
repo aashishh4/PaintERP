@@ -1,10 +1,14 @@
 import app from './app.js';
 import { ENV } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
+import { startNtpDirectorySyncScheduler } from './services/ntpPartnerDirectoryService.js';
 
 const startServer = async () => {
   try {
     await connectDB();
+
+    const ntpSyncTimer =
+      ENV.NODE_ENV !== 'test' ? startNtpDirectorySyncScheduler() : null;
 
     const server = app.listen(ENV.PORT, '0.0.0.0', () => {
       console.log(`====================================================`);
@@ -17,6 +21,7 @@ const startServer = async () => {
 
     const gracefulShutdown = async (signal) => {
       console.log(`\n[Process] Received ${signal}. Gracefully shutting down...`);
+      if (ntpSyncTimer) clearInterval(ntpSyncTimer);
       server.close(async () => {
         console.log('[Server] HTTP server closed');
         await disconnectDB();

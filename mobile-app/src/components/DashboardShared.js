@@ -13,6 +13,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   BarChart3,
+  Bell,
   ChevronRight,
   CircleUserRound,
   PackageSearch,
@@ -70,61 +71,70 @@ export function DashboardHeader({
   roleBadgeText,
   isDealer,
   onPressProfile,
+  onPressAlerts,
+  alertCount = 0,
 }) {
   const { top } = useAppInsets();
 
   return (
-    <View style={[styles.headerContainer, { paddingTop: top + 6 }]}>
+    <View style={[styles.headerContainer, { paddingTop: top + 8 }]}>
       <View style={styles.header}>
         <View style={styles.headerBrandRow}>
-          <View style={styles.headerLogoContainer}>
-            <Image
-              source={LOGO_SOURCE}
-              style={styles.headerLogo}
-              resizeMode="contain"
-              accessibilityLabel="Nature Tree Paints Logo"
-            />
-          </View>
-          <View style={styles.headerLeft}>
-            <View style={styles.brandBadgeRow}>
-              <Text style={styles.brandEyebrow}>{BRAND.companyName}</Text>
-              <Text style={styles.brandTaglineDot}>•</Text>
-              <Text style={styles.brandTaglineText} numberOfLines={1}>
-                {BRAND.tagline}
+          <TouchableOpacity
+            onPress={onPressProfile}
+            activeOpacity={0.75}
+            style={styles.headerLeft}>
+            <Text style={styles.ntpBrandTitle} numberOfLines={1}>
+              {BRAND.companyName === 'NATURE TREE PAINTS'
+                ? 'Nature Tree Paints'
+                : BRAND.companyName}
+            </Text>
+            <View style={styles.ntpSubRow}>
+              <Text style={styles.business} numberOfLines={1} ellipsizeMode="tail">
+                {ownerName} · {businessName}
               </Text>
+              <View
+                testID="dashboard-role-badge"
+                style={[
+                  styles.roleBadge,
+                  isDealer ? styles.roleBadgeDealer : styles.roleBadgeDistributor,
+                ]}>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.roleText,
+                    isDealer ? styles.roleTextDealer : styles.roleTextDistributor,
+                  ]}>
+                  {roleBadgeText}
+                </Text>
+              </View>
             </View>
-            <Text style={styles.greeting} numberOfLines={1}>
-              Hello, {ownerName}
-            </Text>
-            <Text style={styles.business} numberOfLines={1} ellipsizeMode="tail">
-              {businessName}
-            </Text>
-          </View>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.headerRight}>
-          <View
-            testID="dashboard-role-badge"
-            style={[
-              styles.roleBadge,
-              isDealer ? styles.roleBadgeDealer : styles.roleBadgeDistributor,
-            ]}>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.roleText,
-                isDealer ? styles.roleTextDealer : styles.roleTextDistributor,
-              ]}>
-              {roleBadgeText}
-            </Text>
-          </View>
           <TouchableOpacity
-            style={styles.profileBtn}
+            style={styles.headerIconBtn}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="View stock alerts"
+            onPress={onPressAlerts || onPressProfile}>
+            <Bell size={21} color={colors.headerText} strokeWidth={2} />
+            {alertCount > 0 ? (
+              <View style={styles.alertBadge}>
+                <Text style={styles.alertBadgeText}>
+                  {alertCount > 99 ? '99+' : alertCount}
+                </Text>
+              </View>
+            ) : null}
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
             activeOpacity={0.7}
             accessibilityRole="button"
             accessibilityLabel="Open profile"
             onPress={onPressProfile}>
-            <CircleUserRound size={24} color={colors.navy} />
+            <CircleUserRound size={22} color={colors.headerText} strokeWidth={2} />
           </TouchableOpacity>
         </View>
       </View>
@@ -493,22 +503,15 @@ export function DashboardErrorState({ message, onRetry }) {
 
 const styles = StyleSheet.create({
   headerContainer: {
-    backgroundColor: colors.white,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    backgroundColor: 'transparent',
     paddingHorizontal: spacing.md,
-    paddingBottom: spacing.sm,
-    elevation: 3,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1.5 },
-    shadowOpacity: 0.06,
-    shadowRadius: 3,
+    paddingBottom: 6,
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 2,
+    paddingVertical: 4,
   },
   headerBrandRow: {
     flexDirection: 'row',
@@ -516,6 +519,48 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 10,
     marginRight: spacing.xs,
+  },
+  menuBtn: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ntpBrandTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: colors.headerText,
+    letterSpacing: -0.2,
+  },
+  ntpSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 1,
+  },
+  headerIconBtn: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  alertBadge: {
+    position: 'absolute',
+    top: 1,
+    right: 0,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  alertBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '800',
   },
   headerLogoContainer: {
     width: 46,
@@ -563,15 +608,15 @@ const styles = StyleSheet.create({
     color: colors.navy,
   },
   business: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
     color: colors.muted,
-    marginTop: 1,
+    flexShrink: 1,
   },
   headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
   },
   roleBadge: {
     paddingHorizontal: 8,

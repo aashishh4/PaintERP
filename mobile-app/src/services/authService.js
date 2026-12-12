@@ -5,6 +5,14 @@ export async function login(credentials) {
   return response.data.data;
 }
 
+export async function loginWithGoogleMall(googleIdToken) {
+  const response = await apiClient.post('/auth/google-mall', {
+    googleIdToken,
+    clientType: 'mobile',
+  });
+  return response.data.data;
+}
+
 export async function registerSeller(details) {
   const response = await apiClient.post('/auth/register-seller', details);
   return response.data.data;

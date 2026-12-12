@@ -14,10 +14,11 @@ import {
 } from 'lucide-react';
 
 export default function GstCompliancePage() {
-  const [activeTab, setActiveTab] = useState('GSTR1'); // GSTR1, GSTR3B, EWAY
+  const [activeTab, setActiveTab] = useState('GSTR1'); // GSTR1, GSTR3B, EWAY, MONITORING
   const [gstr1Data, setGstr1Data] = useState(null);
   const [gstr3bData, setGstr3bData] = useState(null);
   const [invoices, setInvoices] = useState([]);
+  const [monitoringData, setMonitoringData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Date filters
@@ -43,9 +44,11 @@ export default function GstCompliancePage() {
       const res = await api.get('/gst/gstr-1', { params });
       if (res.success) {
         setGstr1Data(res.data);
+      } else {
+        setError(res.message || 'Failed to load GSTR-1 data.');
       }
     } catch (err) {
-      console.error('Failed to load GSTR-1 data:', err);
+      setError(err?.response?.data?.message || err?.message || 'Failed to load GSTR-1 data.');
     } finally {
       setIsLoading(false);
     }
@@ -59,9 +62,11 @@ export default function GstCompliancePage() {
       const res = await api.get('/gst/gstr-3b', { params });
       if (res.success) {
         setGstr3bData(res.data);
+      } else {
+        setError(res.message || 'Failed to load GSTR-3B data.');
       }
     } catch (err) {
-      console.error('Failed to load GSTR-3B data:', err);
+      setError(err?.response?.data?.message || err?.message || 'Failed to load GSTR-3B data.');
     }
   };
 
@@ -79,17 +84,65 @@ export default function GstCompliancePage() {
     }
   };
 
+  const fetchMonitoringOverview = async () => {
+    try {
+      const res = await api.get('/gst/admin/overview');
+      if (res.success) {
+        setMonitoringData(res.data);
+      }
+    } catch {
+      // Fallback for non-admin tenants: fetch strictly tenant-scoped GST data
+      try {
+        const [retRes, filRes, chRes, audRes, healthRes] = await Promise.all([
+          api.get('/gst/returns'),
+          api.get('/gst/filings'),
+          api.get('/gst/challans'),
+          api.get('/gst/audit-logs'),
+          api.get('/gst/gsp/health')
+        ]);
+        setMonitoringData({
+          mode: 'MOCK',
+          readOnly: true,
+          partners: [],
+          returns: retRes?.data || [],
+          filings: filRes?.data || [],
+          challans: chRes?.data?.challans || [],
+          payments: chRes?.data?.payments || [],
+          auditLogs: audRes?.data || [],
+          gspHealth: healthRes?.data || null
+        });
+      } catch (fallbackErr) {
+        console.error('Failed to load GST monitoring:', fallbackErr);
+      }
+    }
+  };
+
   useEffect(() => {
     fetchGstr1();
     fetchGstr3b();
     fetchInvoices();
+    fetchMonitoringOverview();
   }, [fromDate, toDate]);
 
-  const handleDownloadGstr1Json = () => {
-    const url = `${api.defaults.baseURL}/gst/gstr-1/export-json${
-      fromDate ? `?from=${fromDate}&to=${toDate}` : ''
-    }`;
-    window.open(url, '_blank');
+  const handleDownloadGstr1Json = async () => {
+    setError('');
+    try {
+      const params = {};
+      if (fromDate) params.from = fromDate;
+      if (toDate) params.to = toDate;
+      const data = await api.get('/gst/gstr-1/export-json', { params });
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `GSTR1_${data?.gstin || 'export'}_${data?.fp || 'period'}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err?.message || 'Failed to download GSTR-1 JSON');
+    }
   };
 
   const handleGenerateEway = async (e) => {
@@ -233,6 +286,25 @@ export default function GstCompliancePage() {
           }}
         >
           <Truck size={16} /> E-Way Bill JSON
+        </button>
+
+        <button
+          onClick={() => setActiveTab('MONITORING')}
+          style={{
+            padding: '10px 18px',
+            fontWeight: 600,
+            fontSize: '13px',
+            cursor: 'pointer',
+            border: 'none',
+            borderBottom: activeTab === 'MONITORING' ? '2px solid var(--primary)' : '2px solid transparent',
+            color: activeTab === 'MONITORING' ? 'var(--primary)' : 'var(--navy-600)',
+            background: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px'
+          }}
+        >
+          <ShieldCheck size={16} /> Partner & Filing Monitoring (MOCK)
         </button>
       </div>
 
@@ -510,6 +582,179 @@ export default function GstCompliancePage() {
                 Select an invoice and click Generate to see the NIC-compliant E-Way Bill schema
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Partner & Filing Monitoring (MOCK / Read-Only) */}
+      {activeTab === 'MONITORING' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div className="erp-alert" style={{ background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', padding: '12px 16px', borderRadius: '8px', fontSize: '13px', fontWeight: 600 }}>
+            MOCK / DEMO MODE (Read-Only Monitoring): Simulated GSP workflows only. Admin cannot file returns or initiate payments on behalf of Dealers or Distributors.
+          </div>
+
+          {/* GSP Adapter Health */}
+          <div className="erp-card" style={{ padding: '18px' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '10px', color: 'var(--navy-900)' }}>
+              GSP Adapter Health
+            </h3>
+            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+              {(monitoringData?.gspHealth?.available || []).map((gsp) => (
+                <div key={gsp.providerCode} style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--navy-200)', background: '#f8fafc', minWidth: '240px' }}>
+                  <div style={{ fontWeight: 700, fontSize: '13px' }}>
+                    {gsp.providerCode} ({gsp.environment}) — {gsp.healthy ? 'HEALTHY' : 'DISABLED'}
+                  </div>
+                  <div style={{ fontSize: '12px', color: 'var(--navy-600)', marginTop: '4px' }}>{gsp.note}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Dealer & Distributor GST Overview */}
+          <div className="erp-card" style={{ padding: '18px' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '10px', color: 'var(--navy-900)' }}>
+              Dealer & Distributor GST Overview ({monitoringData?.partners?.length || 0})
+            </h3>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="erp-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>Business Name</th>
+                    <th>Type</th>
+                    <th>GSTIN</th>
+                    <th>State</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(monitoringData?.partners || []).length === 0 ? (
+                    <tr><td colSpan="5" style={{ textAlign: 'center', color: 'var(--navy-500)' }}>No partner overview rows available for current role.</td></tr>
+                  ) : (
+                    monitoringData.partners.map((p) => (
+                      <tr key={p._id}>
+                        <td>{p.businessName}</td>
+                        <td>{p.sellerType}</td>
+                        <td style={{ fontFamily: 'monospace' }}>{p.gstin || 'MISSING'}</td>
+                        <td>{p.stateCode} {p.stateName ? `(${p.stateName})` : ''}</td>
+                        <td>{p.status}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Returns & Failed/Pending Filings */}
+          <div className="erp-card" style={{ padding: '18px' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '10px', color: 'var(--navy-900)' }}>
+              GST Return & Filing Status (ARN / Failures)
+            </h3>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="erp-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>Business / GSTIN</th>
+                    <th>Return</th>
+                    <th>Period</th>
+                    <th>Status</th>
+                    <th>Mock ARN</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(monitoringData?.returns || []).length === 0 ? (
+                    <tr><td colSpan="5" style={{ textAlign: 'center', color: 'var(--navy-500)' }}>No GST returns prepared yet.</td></tr>
+                  ) : (
+                    monitoringData.returns.map((r) => (
+                      <tr key={r._id}>
+                        <td>{r.sellerId?.businessName || r.gstin}</td>
+                        <td>{r.returnType}</td>
+                        <td>{r.returnPeriod}</td>
+                        <td><strong>{r.status}</strong></td>
+                        <td style={{ fontFamily: 'monospace' }}>{r.arn || '-'}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Challans & Payments */}
+          <div className="erp-card" style={{ padding: '18px' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '10px', color: 'var(--navy-900)' }}>
+              PMT-06 Challan & Payment Status (CPIN / CIN)
+            </h3>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="erp-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>GSTIN</th>
+                    <th>CPIN</th>
+                    <th>Period</th>
+                    <th>Amount</th>
+                    <th>Status</th>
+                    <th>Mock CIN</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(monitoringData?.challans || []).length === 0 ? (
+                    <tr><td colSpan="6" style={{ textAlign: 'center', color: 'var(--navy-500)' }}>No mock challans generated yet.</td></tr>
+                  ) : (
+                    monitoringData.challans.map((c) => {
+                      const pay = (monitoringData?.payments || []).find((p) => p.challanId === c._id);
+                      return (
+                        <tr key={c._id}>
+                          <td style={{ fontFamily: 'monospace' }}>{c.gstin}</td>
+                          <td style={{ fontFamily: 'monospace' }}>{c.cpin}</td>
+                          <td>{c.returnPeriod}</td>
+                          <td>₹{Number(c.totalAmount || 0).toFixed(2)}</td>
+                          <td><strong>{c.status}</strong></td>
+                          <td style={{ fontFamily: 'monospace' }}>{pay?.cin || '-'}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* GST Audit Logs */}
+          <div className="erp-card" style={{ padding: '18px' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '10px', color: 'var(--navy-900)' }}>
+              Immutable GST Audit Logs (Latest 100)
+            </h3>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="erp-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>Action</th>
+                    <th>Entity</th>
+                    <th>Period</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(monitoringData?.auditLogs || []).length === 0 ? (
+                    <tr><td colSpan="6" style={{ textAlign: 'center', color: 'var(--navy-500)' }}>No GST audit logs recorded yet.</td></tr>
+                  ) : (
+                    monitoringData.auditLogs.map((log) => (
+                      <tr key={log._id}>
+                        <td>{log.action}</td>
+                        <td>{log.entityType}</td>
+                        <td>{log.returnPeriod || '-'}</td>
+                        <td>{log.userRole}</td>
+                        <td>{log.status}</td>
+                        <td>{new Date(log.createdAt).toLocaleString()}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
